@@ -5,10 +5,10 @@ import { deriveKey, generateSalt, encrypt, decrypt, zeroKey } from "../src/core/
 import { Vault } from "../src/core/vault/vault.js";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { existsSync, rmSync, mkdirSync } from "node:fs";
+import { existsSync, rmSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 
-const TEST_QORE_DIR = join(tmpdir(), `qore-test-${Date.now()}`);
+const TEST_QORE_DIR = mkdtempSync(join(tmpdir(), "qore-core-test-"));
 
 beforeAll(() => {
   process.env.QORE_HOME = TEST_QORE_DIR;

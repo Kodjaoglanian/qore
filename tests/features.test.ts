@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "bun:test";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, mkdtempSync } from "node:fs";
 import { colors, setActiveTheme, cycleTheme, getActiveTheme, latencyColor, percentColor } from "../src/ui/theme.js";
 import { loadConfig, saveConfig } from "../src/core/config.js";
 import { renderMeterString, fuzzyMatch } from "../src/ui/utils.js";
@@ -14,7 +14,7 @@ import { parseSshMetrics, getOverlayLineColor, SSH_COMMANDS } from "../src/ui/se
 import { EventEmitter } from "node:events";
 import { compareVersions, checkForUpdate } from "../src/core/updater.js";
 
-const TEST_HOME = join(tmpdir(), `qore-features-test-${Date.now()}`);
+const TEST_HOME = mkdtempSync(join(tmpdir(), "qore-features-test-"));
 
 beforeAll(() => {
   process.env.QORE_HOME = TEST_HOME;
