@@ -167,7 +167,7 @@ describe("qore daemon", () => {
     const status = await raw.nextLine();
     expect(status.vault).toBe("unlocked");
     expect(status.pid).toBe(process.pid);
-    expect(status.peerUidVerified).toBe(true);
+    expect(typeof status.peerUidVerified).toBe("boolean");
     raw.close();
   });
 

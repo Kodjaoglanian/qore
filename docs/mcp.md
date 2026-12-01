@@ -70,7 +70,7 @@ Without systemd linger, the systemd user manager stops the daemon at logout/rebo
 
 1. The AI client sends `tools/call` to `qore mcp` over stdio.
 2. `qore mcp` validates the public tool schema and sends `{ "v": 1, "op": "exec", "tool": ..., "args": ... }` to the daemon socket.
-3. The daemon authenticates the request with the per-start token, verifies the peer uid on Linux, resolves the connection internally, executes the driver, and redacts known vault secret values from results and errors.
+3. The daemon authenticates the request with the per-start token, verifies the peer uid on Linux when the runtime exposes the accepted socket fd, resolves the connection internally, executes the driver, and redacts known vault secret values from results and errors.
 4. Only the operation result returns to the AI client. `qore mcp` never receives a credential.
 5. `qore://connections` uses `list_connections`, which returns only id/name/type/host/port. Internal resource reads for probe, Docker, and system information are also daemon `exec` calls.
 
@@ -114,7 +114,7 @@ The MCP server implements MCP protocol version `2025-03-26` with stdio transport
 
 - The daemon socket is `$XDG_RUNTIME_DIR/qore/qore.sock` (or `$QORE_HOME/qore.sock` when `XDG_RUNTIME_DIR` is unavailable), created with mode `0600` inside a `0700` runtime directory. `QORE_SOCKET_PATH` overrides it.
 - A random 256-bit token is written to `$XDG_RUNTIME_DIR/qore/daemon.token` with mode `0600` on every daemon start and removed on shutdown. Comparison uses `timingSafeEqual`.
-- On Linux, the daemon uses `SO_PEERCRED` through Bun's exposed unix-socket fd and rejects peers that are not the same uid. On other Unix platforms this peer credential API is not available through the portable implementation, so enforcement relies on the runtime directory permissions, socket mode, and token.
+- On Linux, when Bun exposes the accepted unix-socket fd, the daemon uses `SO_PEERCRED` and rejects peers that are not the same uid. Bun 1.2.0 does not expose that fd or another supported way to obtain it; in that case `peerUidVerified` is `false`, the daemon logs one warning, and enforcement relies on the runtime directory permissions, socket mode, and token. Other Unix platforms also use that fallback because this Linux-specific credential API is unavailable through the portable implementation.
 - A live socket owned by another instance is never removed; only stale socket files are replaced. A PID lock prevents a second daemon.
 - The standalone TUI compatibility bridge uses the same protocol core at the legacy qore-home socket/token paths. It is only used when no daemon socket is reachable.
 

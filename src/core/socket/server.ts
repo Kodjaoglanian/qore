@@ -16,6 +16,7 @@ export interface LineSocketServerOptions {
   handleMessage: (req: any, ctx: SocketRequestContext) => Promise<any> | any;
   maxMessageBytes?: number;
   registerProcessHooks?: boolean;
+  getPeerUid?: (socket: any) => number | null;
   log?: (level: "debug" | "info" | "warn" | "error", message: string) => void;
 }
 
@@ -62,9 +63,12 @@ function loadGetsockopt(): GetsockoptFn | null {
   peerCredGetsockopt = null;
   if (process.platform !== "linux") return peerCredGetsockopt;
   try {
-    // Linux exposes struct ucred through SO_PEERCRED. Bun exposes the accepted
-    // unix socket fd on socket.fd, which makes this check possible without a
-    // separate native addon. Other unixes do not use this Linux-specific ABI.
+    // Linux exposes struct ucred through SO_PEERCRED. Recent Bun versions
+    // expose the accepted unix socket fd on socket.fd, which makes this check
+    // possible without a separate native addon. Bun 1.2.0 has no supported API
+    // for that fd; callers treat null as unavailable and use the token and
+    // filesystem permissions as the authentication boundary. Other unixes do
+    // not use this Linux-specific ABI.
     const ffi = require("bun:ffi");
     const libc = ffi.dlopen("libc.so.6", {
       getsockopt: {
@@ -82,7 +86,7 @@ function loadGetsockopt(): GetsockoptFn | null {
 /** Returns the Linux peer uid for a Bun unix socket, or null when unsupported. */
 export function getSocketPeerUid(socket: any): number | null {
   if (process.platform !== "linux") return null;
-  const fd = typeof socket?.fd === "number" ? socket.fd : null;
+  const fd = typeof socket?.fd === "number" && socket.fd >= 0 ? socket.fd : null;
   const getsockopt = loadGetsockopt();
   if (fd === null || !getsockopt) return null;
   try {
@@ -108,6 +112,7 @@ export class LineSocketServer {
   private ownsSocket = false;
   private stopping = false;
   private clients = new Map<any, ClientState>();
+  private peerUidFallbackWarned = false;
   private readonly onExit = () => this.stop();
   private readonly onSignal = () => this.stop();
 
@@ -206,14 +211,28 @@ export class LineSocketServer {
   }
 
   private handleOpen(socket: any): void {
-    const peerUid = getSocketPeerUid(socket);
-    const mustVerifyPeer = process.platform === "linux";
-    const peerUidVerified = peerUid !== null && typeof process.getuid === "function" && peerUid === process.getuid();
-    if (mustVerifyPeer && !peerUidVerified) {
+    let peerUid: number | null = null;
+    try {
+      peerUid = (this.opts.getPeerUid ?? getSocketPeerUid)(socket);
+    } catch {
+      peerUid = null;
+    }
+
+    const isLinux = process.platform === "linux";
+    const processUid = typeof process.getuid === "function" ? process.getuid() : null;
+    const canComparePeer = isLinux && peerUid !== null && processUid !== null;
+    if (canComparePeer && peerUid !== processUid) {
       this.write(socket, { v: 1, error: "unauthorized" });
       try { socket.end(); } catch {}
       return;
     }
+
+    const peerUidVerified = canComparePeer && peerUid === processUid;
+    if (isLinux && !canComparePeer && !this.peerUidFallbackWarned) {
+      this.peerUidFallbackWarned = true;
+      this.log("warn", "linux peer uid verification unavailable; using socket token and filesystem permissions");
+    }
+
     (socket as any).__qorePeerUid = peerUid;
     (socket as any).__qorePeerUidVerified = peerUidVerified;
     this.clients.set(socket, { buffer: "", decoder: new TextDecoder() });
