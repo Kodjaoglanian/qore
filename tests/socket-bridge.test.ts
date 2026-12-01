@@ -140,4 +140,17 @@ describe("Vault socket bridge authentication", () => {
     expect(projected.extra).toEqual({ keyPath: "~/.ssh/test-key" });
     expect((projected.extra as Record<string, string>).unexpected).toBeUndefined();
   });
+
+  it("omits unused credentials from git connection projections", () => {
+    const projected = connectionForBridge({
+      ...conn,
+      type: "git",
+      extra: { repoPath: "/srv/repo", unexpected: "drop-me" },
+    });
+    expect(projected.username).toBeUndefined();
+    expect(projected.password).toBeUndefined();
+    expect(projected.apiKey).toBeUndefined();
+    expect(projected.apiSecret).toBeUndefined();
+    expect(projected.extra).toEqual({ repoPath: "/srv/repo" });
+  });
 });

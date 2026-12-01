@@ -94,7 +94,6 @@ export function connectionForBridge(conn: ConnectionConfig): ConnectionConfig {
       break;
     }
     case "git":
-      copyIfDefined(out, conn, ["username", "password", "apiKey", "apiSecret"]);
       if (conn.extra?.repoPath !== undefined) out.extra = { repoPath: conn.extra.repoPath };
       break;
   }
