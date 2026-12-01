@@ -136,7 +136,7 @@ describe("Vault socket bridge authentication", () => {
     const projected = connectionForBridge(conn);
     expect(projected.password).toBe(conn.password);
     expect(projected.apiKey).toBe(conn.apiKey);
-    expect(projected.extra).toEqual({ keyPath: conn.extra?.keyPath });
+    expect(projected.extra).toEqual({ keyPath: "~/.ssh/test-key" });
     expect((projected.extra as Record<string, string>).unexpected).toBeUndefined();
   });
 });
