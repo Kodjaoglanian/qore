@@ -32,7 +32,7 @@
 Qore combines three responsibilities in a single process:
 
 - **Discovery**: Scans local TCP ports, Docker containers via the Unix socket, daemon processes managed by pm2 or systemd, network interfaces, system resources, and running services.
-- **Secure Vault**: Stores connection credentials with AES-256-GCM encryption and scrypt key derivation. The master password is never written to disk. A token-authenticated Unix socket brokers daemon execution without exposing credentials to the MCP proxy or AI models.
+- **Secure Vault**: Stores connection credentials with AES-256-GCM encryption and scrypt key derivation. The master password is never written to disk. A Unix socket bridge exposes the vault to the MCP server without exposing credentials to AI models.
 - **Resource Management**: Provides a unified command interface for Redis, PostgreSQL, MySQL, MongoDB, S3-compatible storage, HTTP APIs, SSH servers, and Git repositories using native wire protocols and CLI wrappers instead of vendor-specific tools.
 
 The interface is designed around a persistent command bar, keyboard navigation, and a dark, high-contrast color scheme. A sidebar-driven discovery screen provides at-a-glance infrastructure visibility with section-specific filtering and contextual actions.
@@ -88,6 +88,371 @@ The interface is designed around a persistent command bar, keyboard navigation, 
 - **CI/CD Pipeline**: Automated testing, building, and releasing via GitHub Actions with 4-platform binary compilation.
 
 ### MCP Server
+
+- **35 Tools**: SSH, Docker, database, system, discovery, and HTTP operations exposed via JSON-RPC 2.0.
+- **5 Resources**: Connections, probe snapshots, containers, images, and system information.
+- **4 Prompts**: Infrastructure diagnostics, security audit, container health, and database health check.
+- **Zero Credential Exposure**: AI models interact with infrastructure through connection names only. The vault bridge retrieves credentials server-side.
+
+---
+
+## Quick Start
+
+### One-command install (Linux / macOS)
+
+```bash
+curl -fsSL https://github.com/Kodjaoglanian/qore/releases/latest/download/install.sh | bash
+```
+
+### Windows (PowerShell)
+
+```powershell
+irm https://github.com/Kodjaoglanian/qore/releases/latest/download/install.ps1 | iex
+```
+
+This downloads the latest precompiled binary and the release `SHA256SUMS` manifest, verifies the binary before installation, and installs it to `~/.local/bin/qore` (or `%LOCALAPPDATA%\Qore` on Windows). Releases without a matching checksum entry are refused. After installation, run:
+
+```bash
+qore
+```
+
+### Updating
+
+```bash
+qore update
+```
+
+### From source
+
+Requirements:
+
+- [Bun](https://bun.sh) runtime (version 1.1 or newer)
+- Docker group membership if container management is used (`sudo usermod -aG docker $USER`)
+
+```bash
+git clone https://github.com/Kodjaoglanian/qore.git
+cd qore
+bun install
+bun run dev
+```
+
+---
+
+## Installation
+
+### One-command install (recommended)
+
+```bash
+curl -fsSL https://github.com/Kodjaoglanian/qore/releases/latest/download/install.sh | bash
+```
+
+### From source
+
+```bash
+git clone https://github.com/Kodjaoglanian/qore.git
+cd qore
+bun install
+bun run build
+./qore
+```
+
+### Local data directories
+
+Qore creates the following local directories on first run:
+
+```text
+~/.qore/
+  config.json         # Theme, auto-probe, and update-check preferences
+  update-check.json   # Cached latest-release check (6h TTL)
+  vault.enc           # Encrypted credential vault
+  vault.meta.json     # Vault metadata
+  qore.sock           # Unix socket for MCP vault bridge (when unlocked)
+  qore.token          # Per-start MCP socket authentication token (when unlocked)
+  known_hosts         # SSH trust-on-first-use host key fingerprints
+  storage/            # Local emulated S3 objects
+  metadata.db         # SQLite metadata for local storage
+  favorites.json      # Starred commands
+  snippets.json       # Saved command snippets/macros
+  health.json         # Health check history and config
+  snapshots/          # SSH server state snapshots (JSON)
+```
+
+### Docker permissions
+
+If Docker containers are not appearing in the discovery screen, ensure your user is a member of the `docker` group:
+
+```bash
+sudo usermod -aG docker $USER
+# Log out and log back in for the change to take effect
+```
+
+---
+
+## Usage
+
+Launch the application and type commands in the bottom input bar. Press Enter to execute, Escape to go back, and Control-C to quit.
+
+### Global commands
+
+| Command | Description |
+|---------|-------------|
+| `discover` | Scan ports, Docker containers, daemons, system info, network, processes, and services |
+| `connections` | Manage saved service connections |
+| `dashboard` | Multi-service status overview (requires unlocked vault) |
+| `health` | Health checks with history & sparklines (requires unlocked vault) |
+| `storage` | Browse and manage Local Emulated S3 or AWS S3 buckets and objects |
+| `providers` | Switch between Local and AWS storage/messaging providers & publish Pub/Sub events |
+| `theme [name]` | Cycle or set TrueColor theme (`torlink`, `cyber`, `emerald`, `amber`, `rose`) |
+| `update [install]` | Check GitHub for a newer release or install it from inside the TUI |
+| `lock` | Lock the vault and zero encryption keys in memory |
+| `vault` | Create or unlock the credential vault |
+| `wiki` | Open the built-in Qore documentation book |
+| `help` | Show the searchable command reference |
+| `Ctrl+K` | Open the fuzzy Command Palette from any screen |
+| `back` / `esc` | Return to the previous screen |
+| `quit` / `exit` / `^c` | Restore terminal and exit Qore from any screen |
+
+### Discovery screen
+
+The discovery screen uses a sidebar layout with 9 sections. Press `1` through `9` or `Tab` to switch sections. Use `Up`/`Down` to navigate within a section.
+
+| Section | Description |
+|---------|-------------|
+| Overview | System summary, quick stats grid, and disk usage |
+| Ports | Open TCP ports with process info |
+| Containers | Docker containers with lifecycle actions |
+| Images | Docker images with removal and prune |
+| Daemons | pm2 and systemd managed processes |
+| System | Host information, CPU, memory, disks |
+| Network | Interfaces, routes, and firewall rules |
+| Procs | Top processes by CPU with kill capability |
+| Services | systemd services with control actions |
+
+| Command | Description |
+|---------|-------------|
+| `start` / `stop` / `restart` | Container lifecycle actions |
+| `rm` | Remove selected container or image |
+| `logs` | View container or service logs |
+| `inspect` | Inspect container details |
+| `stats` | Container resource statistics |
+| `exec <cmd>` | Execute command inside container |
+| `prune` | Remove stopped containers |
+| `prune-images` | Remove unused images |
+| `kill` / `kill-9` | Terminate selected process |
+| `svc-start` / `svc-stop` / `svc-restart` | Control systemd services |
+| `svc-logs` | View service logs |
+| `batch-start` / `batch-stop` / `batch-restart` | Batch container actions |
+| `filter <text>` | Filter current section by text |
+| `auto` | Toggle auto-refresh (5 second interval) |
+| `refresh` | Re-run the discovery scan |
+
+### UX commands (available on service screens)
+
+| Command | Description |
+|---------|-------------|
+| `star <command>` | Add a command to favorites |
+| `unstar <command>` | Remove a command from favorites |
+| `favorites` | List all starred commands |
+| `Up/Down` (empty input) | Navigate command list |
+| `Up/Down` (with text) | Navigate command history |
+| `Tab` | Autocomplete matching commands |
+| `Ctrl+Tab` / `Ctrl+Right` | Switch to next connection tab |
+| `Ctrl+Left` | Switch to previous connection tab |
+| `new` | Open a duplicate session of the current connection |
+
+### Connections screen
+
+| Command | Description |
+|---------|-------------|
+| `add` | Add a new connection (redis, postgres, mysql, mongo, s3, http, ssh, git, vmware) |
+| `connect <n>` | Connect to saved connection number n |
+| `test <n>` | Test connection number n |
+| `rm <n>` | Remove connection number n |
+| `changepw` | Change vault master password |
+| `export` | Export connections as encrypted bundle |
+| `import` | Import connections from encrypted bundle |
+| `groups` | View connection groups |
+| `group <name>` | Create a new group |
+| `group-add <name>` | Add selected connection to group |
+| `group-rm <name>` | Remove a group |
+| `group-open <name>` | Open all connections in a group |
+| `snippet <name>` | Create a command snippet |
+| `snippets` | List saved snippets |
+| `run <name>` | Execute a saved snippet (opens all referenced connections) |
+| `snippet-rm <name>` | Remove a snippet |
+
+### Dashboard screen
+
+| Command | Description |
+|---------|-------------|
+| `connect <n>` | Connect to connection number n |
+| `refresh` | Re-check all connections |
+| `auto` | Toggle auto-refresh (10 second interval) |
+| `back` / `esc` | Return to welcome screen |
+
+### Health check screen
+
+| Command | Description |
+|---------|-------------|
+| `refresh` / `check` | Run health checks on all connections |
+| `monitor` | Toggle continuous monitoring |
+| `interval <s>` | Set check interval (5-3600 seconds) |
+| `clear` | Clear all health history |
+| `connect <n>` | Connect to connection number n |
+| `back` / `esc` | Return to welcome screen |
+
+### Service screen (common commands)
+
+| Command | Description |
+|---------|-------------|
+| `info` | Show service information |
+| `logs [service]` | View service logs (SSH: journalctl, Redis: SLOWLOG, Postgres: pg_stat_activity, MySQL: processlist, Mongo: getLog, HTTP: /logs endpoint) |
+| `logs docker <container>` | View Docker container logs (SSH only) |
+| `refresh` | Reconnect and reload data |
+| `back` / `esc` | Return to connections screen |
+
+### Service screen (database commands)
+
+| Command | Description |
+|---------|-------------|
+| `tables <db>` | List tables or collections |
+| `desc <db> <table>` | Describe table structure |
+| `count <db> <table>` | Count rows or documents |
+| `sample <db> <t> [n]` | Show sample rows (default 10) |
+| `size <db>` | Show table sizes |
+| `indexes <db> <table>` | List indexes |
+| `views <db>` | List views |
+| `funcs <db>` | List functions |
+| `conns` | Show active connections |
+| `queries` | Show running queries |
+| `query <db> <sql>` | Run a custom query |
+| `export <db> <table>` | Export table data to CSV file |
+| `explain <db> <sql>` | Run EXPLAIN query plan analysis |
+| `slow-queries` | Show slow queries (pg_stat_statements, mysql.slow_log, MongoDB profiler) |
+
+### Redis commands
+
+| Command | Description |
+|---------|-------------|
+| `get <key>` | Get value for key |
+| `set <k> <v>` | Set key to value |
+| `del <key>` | Delete a key |
+| `keys <pattern>` | List keys matching pattern |
+| `flushdb` | Clear the current database |
+| `info` | Show Redis server info |
+| `logs` | Show SLOWLOG and INFO stats |
+
+### S3 commands
+
+| Command | Description |
+|---------|-------------|
+| `ls <bucket>` | List objects in bucket |
+| `mkbucket <name>` | Create a new bucket |
+| `rmbucket <name>` | Delete a bucket |
+| `upload <local> <bucket/key>` | Upload a local file to S3 |
+| `download <bucket/key> <local>` | Download an S3 object to local file |
+| `rm <bucket> <key>` | Delete an object from a bucket |
+| `presign <bucket> <key>` | Generate a pre-signed URL (1 hour expiry) |
+
+### HTTP API commands
+
+| Command | Description |
+|---------|-------------|
+| `get <path>` | Send GET request |
+| `post <path> <body>` | Send POST request with JSON body |
+| `put <path> <body>` | Send PUT request with JSON body |
+| `patch <path> <body>` | Send PATCH request with JSON body |
+| `delete <path>` | Send DELETE request |
+| `logs` | Probe /logs, /health, /status endpoints |
+
+### SSH commands
+
+| Command | Description |
+|---------|-------------|
+| `shell` | Open an interactive bash terminal over SSH (Ctrl+D to exit) |
+| `exec <command>` | Execute a shell command over SSH (interactive PTY) |
+| `sysinfo` | Show system information (uname, hostname, uptime, disk, memory) |
+| `disk` | Show disk usage (`df -h`) |
+| `mem` | Show memory usage (`free -h`) |
+| `procs` | List running processes (`ps aux`) |
+| `net` | Show listening ports (`ss -tlnp`) |
+| `ports` | Show listening ports with process info (top 50) |
+| `firewall [status\|allow\|deny\|enable\|disable]` | UFW firewall management |
+| `top` | Show top processes by CPU usage |
+| `netstat` | Show active network connections |
+| `tail <file> [-f]` | Tail a file (optionally follow in real-time) |
+| `edit <file>` | Open a file in nano/vim via PTY |
+| `security-audit` | Run 8-point security checklist (SSH config, firewall, fail2ban, updates, ports, logins) |
+| `snapshot` | Save server state to local JSON file (disk, mem, procs, services, ports, uptime, kernel) |
+| `diff <snap1> <snap2>` | Compare two snapshot files line-by-line |
+| `deploy <script>` | Run a deploy script via PTY with real-time output |
+| `git-status` | Find git repos on server and show status and recent commits |
+| `compose <up\|down\|ps\|logs\|restart\|pull> [service]` | Manage Docker Compose |
+| `ls [path]` | List directory contents (`ls -la`) |
+| `cat <file>` | View file contents (first 500 lines) |
+| `find <pattern> [path]` | Search for files by name |
+| `du [path]` | Disk usage by subdirectory (sorted) |
+| `services` | List running systemd services |
+| `svc <action> <name>` | Start/stop/restart/status/enable/disable a service |
+| `docker ps` | List all Docker containers |
+| `docker images` | List Docker images |
+| `docker stats` | Show Docker container resource stats |
+| `docker logs [-f] <ctr>` | View or follow container logs |
+| `docker <start\|stop\|restart\|rm> <ctr>` | Manage a Docker container |
+| `users` | Show currently logged-in users |
+| `cron` | List crontab entries |
+| `env` | List environment variables |
+| `pkgs [search]` | List or search installed packages (dpkg/rpm/pacman) |
+| `kill <pid> [signal]` | Send a signal to a process |
+| `ping <host>` | Ping a host (4 packets) |
+| `upload <local> <remote>` | Upload a file via SFTP |
+| `download <remote> <local>` | Download a file via SFTP |
+| `logs [service]` | View system logs (journalctl or syslog) |
+| `logs docker <container>` | View Docker container logs |
+| `reboot yes` | Reboot the remote machine (requires explicit confirmation) |
+| `shutdown yes` | Shut down the remote machine (requires explicit confirmation) |
+
+### SSH host key and sudo safety
+
+SSH connections use trust-on-first-use (TOFU) host key verification. The first observed host key fingerprint is stored in `~/.qore/known_hosts` (owner-only permissions). Later connections are rejected if the key changes, with an error containing the expected and received `SHA256:` fingerprints. Un-hashed entries from the user's OpenSSH `~/.ssh/known_hosts` are also recognized; hashed OpenSSH entries are ignored because they cannot be enumerated.
+
+If a server key rotation is legitimate, verify the new fingerprint out-of-band, then remove the `host:port` entry from `~/.qore/known_hosts` (or remove that file to reset all Qore TOFU entries) and connect again. The exported `removeSshHostKey(host, port)` helper performs the same removal programmatically.
+
+Commands containing `sudo` are rewritten to read the password from stdin with an empty prompt (`sudo -S -p ''`). Qore sends the password once, avoids allocating a PTY for non-interactive sudo execution, and redacts the password from stdout/stderr before returning or displaying output.
+
+### Git commands
+
+| Command | Description |
+|---------|-------------|
+| `status` | Show staged, unstaged, and untracked files |
+| `diff [--staged]` | Show working tree or staged diff |
+| `diff <b1> <b2>` | Show diff between two branches |
+| `log` | Show commit graph with ASCII branch tree |
+| `branches` | List all branches with ahead/behind counts |
+| `checkout <branch>` | Switch to a branch |
+| `branch <name>` | Create and switch to a new branch |
+| `branch -d <name>` | Delete a branch |
+| `stage [files...]` | Stage specific files or all changes |
+| `unstage [files...]` | Unstage specific files or all changes |
+| `commit <message>` | Create a commit |
+| `amend [message]` | Amend the last commit |
+| `merge <branch>` | Merge a branch into the current branch |
+| `rebase <branch>` | Rebase current branch onto another branch |
+| `fetch [remote]` | Fetch from remote |
+| `pull [remote] [branch]` | Pull from remote |
+| `push [remote] [branch]` | Push to remote |
+| `cherry-pick <hash>` | Cherry-pick a commit |
+| `revert <hash>` | Revert a commit |
+| `blame <file>` | Show blame information for a file |
+| `tags` | List all tags |
+| `tag <name> [message]` | Create a new tag |
+| `remotes` | List all remotes |
+| `remote-add <name> <url>` | Add a new remote |
+| `exec <git args...>` | Run any raw git command |
+
+---
+
+## MCP Server
 
 Qore includes a built-in [Model Context Protocol](https://modelcontextprotocol.io) server for AI clients (Claude, Cursor, Windsurf, and others). `qore mcp` keeps the same stdio interface and tool schemas, but it is now a **secretless proxy**: the daemon owns the vault and executes every tool.
 
