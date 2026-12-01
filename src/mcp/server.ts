@@ -12,15 +12,19 @@ import { systemTools } from "./tools/system.js";
 import { httpTools } from "./tools/http.js";
 import { listResources, readResource } from "./resources.js";
 import { prompts } from "./prompts.js";
-import { version } from "../../package.json";
+import { createMcpLogger, getMcpConfig, getServerInfo, type McpConfig, type McpLogger } from "./config.js";
 
 const PROTOCOL_VERSION = "2025-03-26";
 
 export class McpServer {
   private registry: ToolRegistry;
   private initialized = false;
+  private config: McpConfig;
+  private logger: McpLogger;
 
-  constructor() {
+  constructor(config: McpConfig = getMcpConfig()) {
+    this.config = config;
+    this.logger = createMcpLogger(config.logLevel);
     this.registry = new ToolRegistry();
     for (const tool of [...sshTools, ...discoverTools, ...dockerTools, ...databaseTools, ...systemTools, ...httpTools]) {
       this.registry.register(tool);
@@ -31,6 +35,7 @@ export class McpServer {
     const decoder = new TextDecoder();
     let buf = "";
 
+    this.logger.info(`MCP server started; vault socket: ${this.config.socketPath}`);
     const stdin = Bun.stdin.stream();
 
     for await (const chunk of stdin) {
@@ -49,11 +54,13 @@ export class McpServer {
     if (buf.trim()) {
       await this.handleLine(buf.trim());
     }
+    this.logger.info("MCP server stopped");
   }
 
   private async handleLine(line: string): Promise<void> {
     const msg = parseMessage(line);
     if (!msg) {
+      this.logger.warn("Rejected malformed JSON-RPC message");
       this.send(makeError(null, PARSE_ERROR, "Parse error"));
       return;
     }
@@ -75,7 +82,7 @@ export class McpServer {
         case "initialize":
           return makeResult(req.id, {
             protocolVersion: PROTOCOL_VERSION,
-            serverInfo: { name: "qore", version },
+            serverInfo: getServerInfo(),
             capabilities: {
               tools: { listChanged: true },
               resources: { listChanged: true },
@@ -100,12 +107,14 @@ export class McpServer {
             return makeError(req.id, INVALID_PARAMS, "Missing tool name");
           }
           try {
+            this.logger.debug(`Calling tool: ${name}`);
             const result = await this.registry.call(name, args);
             return makeResult(req.id, {
               content: [{ type: "text", text: result }],
               isError: false,
             });
           } catch (err) {
+            this.logger.warn(`Tool failed: ${name}`);
             return makeResult(req.id, {
               content: [{ type: "text", text: `Error: ${err instanceof Error ? err.message : String(err)}` }],
               isError: true,
@@ -152,6 +161,7 @@ export class McpServer {
           return makeError(req.id, METHOD_NOT_FOUND, `Method not found: ${req.method}`);
       }
     } catch (err) {
+      this.logger.error(`Unhandled request error in ${req.method}`);
       return makeError(req.id, INTERNAL_ERROR, "Internal error", err instanceof Error ? err.message : undefined);
     }
   }
