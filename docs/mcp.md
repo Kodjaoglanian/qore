@@ -222,7 +222,7 @@ qore mcp --help
 Output:
 
 ```text
-Qore MCP Server v0.15.1
+Qore MCP Server v0.16.0
 
 Usage:
   qore mcp              Start the MCP server (stdio transport)
