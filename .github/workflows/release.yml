@@ -46,6 +46,12 @@ jobs:
           echo "All artifacts present"
           ls -lh artifacts/
 
+      - name: Generate SHA256SUMS
+        run: |
+          cd artifacts
+          sha256sum qore-linux-x64 qore-linux-arm64 qore-darwin-arm64 qore-windows-x64.exe > SHA256SUMS
+          cat SHA256SUMS
+
       - name: Get version from tag
         id: version
         run: echo "VERSION=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
@@ -152,5 +158,6 @@ jobs:
             artifacts/qore-linux-arm64
             artifacts/qore-darwin-arm64
             artifacts/qore-windows-x64.exe
+            artifacts/SHA256SUMS
             scripts/install.sh
             scripts/install.ps1
