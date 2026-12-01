@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { version as currentPkgVersion } from "../../package.json";
+import { qoreDir } from "./paths.js";
 
 const REPO = "Kodjaoglanian/qore";
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -25,9 +25,6 @@ interface UpdateCache {
 
 export type ReleaseFetcher = () => Promise<{ tagName: string; url: string; publishedAt?: string }>;
 
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 function cacheFile(): string {
   return join(qoreDir(), "update-check.json");
 }

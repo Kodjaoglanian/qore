@@ -1,13 +1,11 @@
 import { version } from "../../package.json";
 import { join } from "node:path";
-import { homedir } from "node:os";
-import { existsSync, copyFileSync, unlinkSync, mkdirSync } from "node:fs";
+import { existsSync, copyFileSync, unlinkSync, mkdirSync, createReadStream, statSync, chmodSync } from "node:fs";
 import { compareVersions } from "../core/updater.js";
+import { createHash } from "node:crypto";
+import { qoreDir } from "../core/paths.js";
 
 const REPO = "Kodjaoglanian/qore";
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 function vaultFile(): string { return join(qoreDir(), "vault.enc"); }
 function metaFile(): string { return join(qoreDir(), "vault.meta.json"); }
 function guardDir(): string { return join(qoreDir(), ".update-guard"); }
@@ -206,6 +204,118 @@ async function downloadFile(url: string, dest: string, onProgress?: (pct: number
   }
 }
 
+export async function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    const stream = createReadStream(path);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+export function checksumForAsset(sha256sums: string, assetName: string): string | null {
+  for (const line of sha256sums.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = /^([a-fA-F0-9]{64})\s+\*?(.+)$/.exec(trimmed);
+    if (!match) continue;
+    if (match[2] === assetName) return match[1].toLowerCase();
+  }
+  return null;
+}
+
+export async function verifyFileChecksum(filePath: string, sha256sums: string, assetName: string): Promise<string> {
+  const expected = checksumForAsset(sha256sums, assetName);
+  if (!expected) {
+    throw new Error(`SHA256SUMS entry missing for ${assetName}`);
+  }
+  const actual = await sha256File(filePath);
+  if (actual !== expected) {
+    throw new Error(`SHA256 checksum mismatch for ${assetName}: expected ${expected}, got ${actual}`);
+  }
+  return actual;
+}
+
+export async function verifyBinaryVersion(binaryPath: string, expectedVersion: string, timeoutMs = 8000): Promise<void> {
+  const expectedTag = expectedVersion.startsWith("v") ? expectedVersion : `v${expectedVersion}`;
+  const proc = Bun.spawn([binaryPath, "--version"], { stdout: "pipe", stderr: "pipe" });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { proc.kill(); } catch {}
+  }, timeoutMs);
+
+  try {
+    const [stdout, , exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    if (timedOut) {
+      throw new Error(`Version check timed out for ${binaryPath}`);
+    }
+    if (exitCode !== 0 || !stdout.includes(expectedTag)) {
+      throw new Error(`Version check failed for ${binaryPath}: expected ${expectedTag}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Installs a downloaded update only after validating its release checksum.
+ * The previous binary remains as .bak until the installed binary proves it can
+ * execute --version with the expected release version; validation failure rolls back.
+ */
+export async function installValidatedUpdate(opts: {
+  candidatePath: string;
+  destPath: string;
+  assetName: string;
+  sha256sums: string;
+  expectedVersion: string;
+}): Promise<{ sha256: string }> {
+  const sha256 = await verifyFileChecksum(opts.candidatePath, opts.sha256sums, opts.assetName);
+  const backup = `${opts.destPath}.bak`;
+  let hadBackup = false;
+  let candidateInstalled = false;
+
+  try {
+    if (existsSync(opts.destPath)) {
+      try { unlinkSync(backup); } catch {}
+      const fs = await import("fs");
+      fs.renameSync(opts.destPath, backup);
+      hadBackup = true;
+    }
+
+    const fs = await import("fs");
+    fs.renameSync(opts.candidatePath, opts.destPath);
+    candidateInstalled = true;
+    if (process.platform !== "win32") chmodSync(opts.destPath, 0o755);
+
+    const stat = statSync(opts.destPath);
+    if (stat.size <= 0) throw new Error("Installed binary is empty");
+    await verifyBinaryVersion(opts.destPath, opts.expectedVersion);
+
+    if (existsSync(backup)) unlinkSync(backup);
+    return { sha256 };
+  } catch (err) {
+    try { if (candidateInstalled && existsSync(opts.destPath)) unlinkSync(opts.destPath); } catch {}
+    if (hadBackup && existsSync(backup)) {
+      const fs = await import("fs");
+      fs.renameSync(backup, opts.destPath);
+      if (process.platform !== "win32") chmodSync(opts.destPath, 0o755);
+    }
+    throw err;
+  }
+}
+
+async function downloadText(url: string): Promise<string> {
+  const resp = await fetch(url, { headers: { "User-Agent": "qore-updater" } });
+  if (!resp.ok) throw new Error(`Download failed: ${resp.status}`);
+  return resp.text();
+}
+
 export async function doUpdate(): Promise<void> {
   const currentVersion = `v${version}`;
   printBanner();
@@ -279,6 +389,13 @@ export async function doUpdate(): Promise<void> {
   const backup = `${dest}.bak`;
   const tmpDest = `${dest}.new`;
 
+  const sumsAsset = release.assets.find((a) => a.name === "SHA256SUMS");
+  if (!sumsAsset) {
+    printErr("Release does not contain SHA256SUMS; refusing to update without checksum verification");
+    console.log("");
+    process.exit(1);
+  }
+
   printInfo("Platform", `${BOLD}${assetName}${RESET}`);
   printInfo("Size", `${formatBytes(asset.size)}`);
   printInfo("Install path", `${DIM}${dest}${RESET}`);
@@ -310,48 +427,39 @@ export async function doUpdate(): Promise<void> {
     process.exit(1);
   }
 
-  // Phase 4: Install
+  // Phase 4: Verify and install
+  console.log("");
+  printSection("Verifying");
+  let sha256sums = "";
+  try {
+    sha256sums = await withSpinner("Downloading SHA256SUMS", () => downloadText(sumsAsset.browserDownloadUrl));
+    printOk("Checksum manifest downloaded");
+  } catch (err) {
+    printErr(`Failed to download SHA256SUMS: ${(err as Error).message}`);
+    try { fs.unlinkSync(tmpDest); } catch {}
+    console.log("");
+    process.exit(1);
+  }
+
   console.log("");
   printSection("Installing");
   try {
-    // Backup current binary
-    if (fs.existsSync(dest)) {
-      try { fs.unlinkSync(backup); } catch {}
-      fs.renameSync(dest, backup);
-      printInfo("Backup", `${GREEN}created${RESET}`);
-    }
-
-    // Move new binary into place
-    fs.renameSync(tmpDest, dest);
-    printInfo("Install", `${GREEN}done${RESET}`);
-
-    // Verify the new binary exists and has correct size
-    if (fs.existsSync(dest)) {
-      const stat = fs.statSync(dest);
-      if (stat.size > 0) {
-        printOk(`Verified: ${formatBytes(stat.size)} installed`);
-      } else {
-        throw new Error("Installed binary is empty");
-      }
-    } else {
-      throw new Error("Binary not found after install");
-    }
-
-    // Clean up backup
-    if (fs.existsSync(backup)) {
-      fs.unlinkSync(backup);
-    }
+    const result = await installValidatedUpdate({
+      candidatePath: tmpDest,
+      destPath: dest,
+      assetName,
+      sha256sums,
+      expectedVersion: latest,
+    });
+    printInfo("SHA-256", `${GREEN}${result.sha256.slice(0, 16)}…${RESET}`);
+    printInfo("Version check", `${GREEN}${latest}${RESET}`);
+    printOk(`Verified: ${formatBytes(asset.size)} installed`);
   } catch (err) {
-    // Restore backup on failure
     printErr(`Installation failed: ${(err as Error).message}`);
-    if (fs.existsSync(backup)) {
-      try { fs.unlinkSync(dest); } catch {}
-      fs.renameSync(backup, dest);
-      if (process.platform !== "win32") {
-        fs.chmodSync(dest, 0o755);
-      }
-      printWarn("Previous version restored");
+    if (fs.existsSync(dest)) {
+      printWarn("Previous version restored or left untouched");
     }
+    try { fs.unlinkSync(tmpDest); } catch {}
     console.log("");
     process.exit(1);
   }

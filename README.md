@@ -56,7 +56,7 @@ The interface is designed around a persistent command bar, keyboard navigation, 
 
 - **Credential Vault**: Encrypt connections at rest with a single master password using scrypt key derivation and AES-256-GCM authenticated encryption.
 - **Vault Management**: Change master password and import/export encrypted connection bundles (QOREX1 format).
-- **Socket Bridge**: Unix socket (`~/.qore/qore.sock`, chmod 0600) exposes the vault to the MCP server. Credentials are never passed to AI models.
+- **Socket Bridge**: Unix socket (`~/.qore/qore.sock`, chmod 0600) exposes scoped connection configurations to the local MCP server. Every bridge start generates a random authentication token in `~/.qore/qore.token` (chmod 0600); unauthenticated requests are rejected and credentials are never passed to AI models.
 
 ### Connection Management
 
@@ -82,7 +82,7 @@ The interface is designed around a persistent command bar, keyboard navigation, 
 - **Database Tools**: Export table data to CSV, run EXPLAIN query plans, and monitor slow queries across PostgreSQL, MySQL, and MongoDB.
 - **S3 Operations**: Upload, download, delete objects, and generate pre-signed URLs with AWS SigV4.
 - **Git Repository Management**: Full git operations including branch visualization, staging, committing, merging, rebasing, cherry-picking, blaming, tagging, and remote management with an ASCII branch tree dashboard.
-- **Auto-Update Detection & Self-Updating**: Checks GitHub every 6h (cached in `~/.qore/update-check.json`), shows a status bar badge when a new version is out, and updates via `update install` in-TUI or `qore update` CLI.
+- **Auto-Update Detection & Self-Updating**: Checks GitHub every 6h (cached in `~/.qore/update-check.json`), shows a status bar badge when a new version is out, and updates via `update install` in-TUI or `qore update` CLI. Updates are installed only after matching the release `SHA256SUMS` entry and passing a `--version` smoke check, with rollback to the previous `.bak` binary on failure.
 - **Multi-Platform**: Prebuilt binaries for Linux (x64/arm64), macOS (Apple Silicon), and Windows (x64) with native Windows stdin bridge & port/host probes.
 - **CI/CD Pipeline**: Automated testing, building, and releasing via GitHub Actions with 4-platform binary compilation.
 
@@ -109,7 +109,7 @@ curl -fsSL https://github.com/Kodjaoglanian/qore/releases/latest/download/instal
 irm https://github.com/Kodjaoglanian/qore/releases/latest/download/install.ps1 | iex
 ```
 
-This downloads the latest precompiled binary for your platform and installs it to `~/.local/bin/qore` (or `%LOCALAPPDATA%\Qore` on Windows). After installation, run:
+This downloads the latest precompiled binary and the release `SHA256SUMS` manifest, verifies the binary before installation, and installs it to `~/.local/bin/qore` (or `%LOCALAPPDATA%\Qore` on Windows). Releases without a matching checksum entry are refused. After installation, run:
 
 ```bash
 qore
@@ -166,6 +166,8 @@ Qore creates the following local directories on first run:
   vault.enc           # Encrypted credential vault
   vault.meta.json     # Vault metadata
   qore.sock           # Unix socket for MCP vault bridge (when unlocked)
+  qore.token          # Per-start MCP socket authentication token (when unlocked)
+  known_hosts         # SSH trust-on-first-use host key fingerprints
   storage/            # Local emulated S3 objects
   metadata.db         # SQLite metadata for local storage
   favorites.json      # Starred commands
@@ -409,6 +411,14 @@ The discovery screen uses a sidebar layout with 9 sections. Press `1` through `9
 | `reboot yes` | Reboot the remote machine (requires explicit confirmation) |
 | `shutdown yes` | Shut down the remote machine (requires explicit confirmation) |
 
+### SSH host key and sudo safety
+
+SSH connections use trust-on-first-use (TOFU) host key verification. The first observed host key fingerprint is stored in `~/.qore/known_hosts` (owner-only permissions). Later connections are rejected if the key changes, with an error containing the expected and received `SHA256:` fingerprints. Un-hashed entries from the user's OpenSSH `~/.ssh/known_hosts` are also recognized; hashed OpenSSH entries are ignored because they cannot be enumerated.
+
+If a server key rotation is legitimate, verify the new fingerprint out-of-band, then remove the `host:port` entry from `~/.qore/known_hosts` (or remove that file to reset all Qore TOFU entries) and connect again. The exported `removeSshHostKey(host, port)` helper performs the same removal programmatically.
+
+Commands containing `sudo` are rewritten to read the password from stdin with an empty prompt (`sudo -S -p ''`). Qore sends the password once, avoids allocating a PTY for non-interactive sudo execution, and redacts the password from stdout/stderr before returning or displaying output.
+
 ### Git commands
 
 | Command | Description |
@@ -454,8 +464,8 @@ Qore includes a built-in [Model Context Protocol](https://modelcontextprotocol.i
 +-------------+                  +--------------+                     +--------------+
 ```
 
-- The **TUI** holds the encrypted vault in memory and opens a Unix socket at `~/.qore/qore.sock` (chmod 0600) when unlocked.
-- The **MCP server** (`qore mcp`) runs as a subprocess of the AI client, connects to the socket on demand, and retrieves connection configs to execute operations.
+- The **TUI** holds the encrypted vault in memory and opens a Unix socket at `~/.qore/qore.sock` (chmod 0600) when unlocked. It also writes a per-start random token to `~/.qore/qore.token` (chmod 0600).
+- The **MCP server** (`qore mcp`) runs as a subprocess of the AI client, reads the token, connects to the socket on demand, and retrieves only the connection fields needed by the requested driver to execute operations.
 - The **AI model** never sees credentials. It only uses connection names and receives operation results.
 
 ### Quick Start
@@ -484,8 +494,9 @@ Qore includes a built-in [Model Context Protocol](https://modelcontextprotocol.i
 - Credentials are never exposed to the AI model.
 - MCP tools only accept connection names, never return secrets.
 - Unix socket has filesystem permissions (0600). Only the same user can connect.
+- Every socket request must include the current random token from `~/.qore/qore.token` (0600). Requests without a valid token receive `unauthorized` and are disconnected.
 - No credentials are written to disk or environment variables.
-- Socket file is cleaned up on vault lock, TUI exit, and process signals (SIGTERM/SIGINT).
+- Socket and token files are cleaned up on vault lock, TUI exit, and process signals (SIGTERM/SIGINT). A live socket belonging to another qore instance is never removed; only stale socket files are replaced.
 - If the vault is locked, connection-dependent tools return: `"Vault locked -- unlock in qore TUI first"`.
 
 ### Available Capabilities
@@ -639,7 +650,7 @@ src/
 - **Protocol-level**: Connect to services through their native wire protocols instead of wrapping CLI tools.
 - **Single binary**: The application compiles into one executable with `bun build --compile`.
 - **Zero-config discovery**: The first run can scan the environment without manual configuration files.
-- **Credential isolation**: The vault bridge ensures credentials never leave the process boundary. The MCP server receives connection names, not secrets.
+- **Credential isolation**: AI models receive connection names and operation results, never secrets. The local MCP server receives only the credential fields required to open the requested protocol connection, over the token-authenticated vault socket.
 
 ---
 
@@ -700,7 +711,7 @@ bun test
 
 ## Testing
 
-Tests are written with `bun:test` across `tests/core.test.ts` and `tests/features.test.ts` (27 tests):
+Tests are written with `bun:test` across the files in `tests/`:
 
 ```bash
 bun test
@@ -713,6 +724,10 @@ Current test areas:
 - Local emulated S3 (`LocalS3Provider`) and in-memory Pub/Sub (`LocalPubSub`)
 - Health check history, sparklines, and update detection (`compareVersions`, `checkForUpdate` cache/offline)
 - Windows stdin bridge, `netstat` parser, SSH metrics parser, and UI helpers
+- Vault socket token authentication, permissions, live/stale socket handling, and scoped connection serialization
+- SSH TOFU host key verification/retrust and sudo password redaction
+- Update checksum parsing, verification, version smoke checks, and `.bak` rollback
+- MCP configuration, real package version reporting, tool listing, and vault-backed tool calls with a mocked vault client
 
 ---
 
@@ -730,7 +745,7 @@ The project uses 3 GitHub Actions workflows:
 
 - **CI** (`ci.yml`): Runs `tsc` + tests + build smoke test on every push/PR to `main`.
 - **Build** (`build.yml`): Reusable workflow that compiles binaries for 4 platforms with caching and smoke tests.
-- **Release** (`release.yml`): Triggered by tag push `v*.*.*`. Builds all platforms, verifies artifacts, auto-generates changelog, and creates GitHub Release.
+- **Release** (`release.yml`): Triggered by tag push `v*.*.*`. Builds all platforms, verifies artifacts, generates a `SHA256SUMS` manifest covering every binary, auto-generates changelog, and creates GitHub Release.
 
 Bun version is pinned to `1.2.0` for reproducible builds.
 

@@ -1,6 +1,7 @@
 import type { ConnectionConfig } from "../vault/types.js";
 import type { ConnectionManager } from "./manager.js";
 import { readFileSync } from "fs";
+import { verifySshHostKey } from "./ssh-host-keys.js";
 
 export interface SshResult {
   exitCode: number;
@@ -35,6 +36,39 @@ function normalizeCr(str: string): string {
 
 function cleanOutput(str: string): string {
   return normalizeCr(stripAnsi(str));
+}
+
+export function sanitizeSecretOutput(output: string, secret?: string): string {
+  if (!secret) return output;
+  return output.split(secret).join("[redacted]");
+}
+
+export function rewriteSudoCommand(command: string, password?: string): string {
+  return password ? command.replace(/\bsudo\b/g, "sudo -S -p ''") : command;
+}
+
+function finishOutput(output: string, secret?: string): string {
+  return sanitizeSecretOutput(cleanOutput(output), secret);
+}
+
+function createSecretRedactor(secret?: string): { push: (chunk: string) => string; flush: () => string } {
+  let pending = "";
+  return {
+    push(chunk: string): string {
+      if (!secret) return chunk;
+      pending += chunk;
+      const withheld = Math.max(0, secret.length - 1);
+      const safeLength = Math.max(0, pending.length - withheld);
+      const safe = pending.slice(0, safeLength);
+      pending = pending.slice(safeLength);
+      return sanitizeSecretOutput(safe, secret);
+    },
+    flush(): string {
+      const out = sanitizeSecretOutput(pending, secret);
+      pending = "";
+      return out;
+    },
+  };
 }
 
 export interface SshTiming {
@@ -202,7 +236,7 @@ export class SshManager implements ConnectionManager {
 
       client.on("error", (err: Error) => {
         clearTimeout(timeout);
-        reject(err);
+        reject(hostKeyError ?? err);
       });
 
       const authConfig: any = {
@@ -231,6 +265,15 @@ export class SshManager implements ConnectionManager {
         }
       }
 
+      let hostKeyError: Error | null = null;
+      authConfig.hostVerifier = (key: Buffer) => {
+        const result = verifySshHostKey(config.host, config.port, key);
+        if (!result.accepted) {
+          hostKeyError = new Error(result.error ?? `host key verification failed for ${config.host}:${config.port}`);
+        }
+        return result.accepted;
+      };
+
       if (config.useTls) {
         authConfig.readyTimeout = 10000;
       }
@@ -253,11 +296,9 @@ export class SshManager implements ConnectionManager {
       }, timeoutMs ?? 30000);
 
       const hasSudo = /\bsudo\b/.test(command);
-      const finalCommand = hasSudo && config.password
-        ? command.replace(/\bsudo\b/g, "sudo -S")
-        : command;
+      const finalCommand = hasSudo ? rewriteSudoCommand(command, config.password) : command;
 
-      const execOpts: any = (hasSudo || usePty)
+      const execOpts: any = usePty
         ? { pty: { term: "xterm-256color", cols: 220, rows: 50 } }
         : {};
       client.exec(finalCommand, execOpts, (err: any, stream: any) => {
@@ -284,15 +325,8 @@ export class SshManager implements ConnectionManager {
             execMs: Date.now() - execStarted,
             reused: this.lastReused,
           };
-          stdout = cleanOutput(stdout);
-          stderr = cleanOutput(stderr);
-          if (hasSudo && config.password) {
-            const lines = stdout.split("\n");
-            if (lines[0] && /[Pp]assword/.test(lines[0])) {
-              lines.shift();
-            }
-            stdout = lines.join("\n");
-          }
+          stdout = finishOutput(stdout, config.password);
+          stderr = finishOutput(stderr, config.password);
           resolve({ exitCode: code ?? 0, stdout, stderr });
         });
       });
@@ -310,11 +344,9 @@ export class SshManager implements ConnectionManager {
 
     return new Promise<ExecStreamHandle>((resolve, reject) => {
       const hasSudo = /\bsudo\b/.test(command);
-      const finalCommand = hasSudo && config.password
-        ? command.replace(/\bsudo\b/g, "sudo -S")
-        : command;
+      const finalCommand = hasSudo ? rewriteSudoCommand(command, config.password) : command;
 
-      const execOpts: any = (hasSudo || usePty)
+      const execOpts: any = usePty
         ? { pty: { term: "xterm-256color", cols: 220, rows: 50 } }
         : {};
       client.exec(finalCommand, execOpts, (err: any, stream: any) => {
@@ -340,20 +372,13 @@ export class SshManager implements ConnectionManager {
 
           let stdout = "";
           let stderr = "";
-          let firstData = true;
+          const redactor = createSecretRedactor(hasSudo ? config.password : undefined);
 
           stream.on("data", (data: Buffer) => {
             const raw = data.toString();
             stdout += raw;
-            const cleaned = cleanOutput(raw);
-            if (cleaned) {
-              if (hasSudo && config.password && firstData && /[Pp]assword/.test(cleaned)) {
-                firstData = false;
-                return;
-              }
-              firstData = false;
-              onData(cleaned);
-            }
+            const cleaned = redactor.push(cleanOutput(raw));
+            if (cleaned) onData(cleaned);
           });
           stream.stderr.on("data", (data: Buffer) => { stderr += data.toString(); });
 
@@ -364,15 +389,10 @@ export class SshManager implements ConnectionManager {
           stream.on("close", (code: number) => {
             clearTimeout(timeout);
             client.end();
-            stdout = cleanOutput(stdout);
-            stderr = cleanOutput(stderr);
-            if (hasSudo && config.password) {
-              const lines = stdout.split("\n");
-              if (lines[0] && /[Pp]assword/.test(lines[0])) {
-                lines.shift();
-              }
-              stdout = lines.join("\n");
-            }
+            const trailing = redactor.flush();
+            if (trailing) onData(trailing);
+            stdout = finishOutput(stdout, config.password);
+            stderr = finishOutput(stderr, config.password);
             res({ exitCode: code ?? 0, stdout, stderr });
           });
         });
@@ -382,31 +402,33 @@ export class SshManager implements ConnectionManager {
     });
   }
 
-  private wrapPtyStream(client: any, stream: any, onData: (data: string) => void): PtyHandle {
+  private wrapPtyStream(client: any, stream: any, onData: (data: string) => void, secret?: string): PtyHandle {
     const initialChunks: string[] = [];
+    const redactor = createSecretRedactor(secret);
     let bufferConsumed = false;
     let exitCode: number | null = null;
 
-    stream.on("data", (data: Buffer) => {
-      const str = data.toString("utf8");
+    const emit = (raw: string) => {
+      const str = redactor.push(raw);
+      if (!str) return;
       if (!bufferConsumed) {
         initialChunks.push(str);
         if (initialChunks.length > 500) initialChunks.shift();
       }
       onData(str);
-    });
+    };
 
-    stream.stderr?.on("data", (data: Buffer) => {
-      const str = data.toString("utf8");
-      if (!bufferConsumed) {
-        initialChunks.push(str);
-        if (initialChunks.length > 500) initialChunks.shift();
-      }
-      onData(str);
-    });
+    stream.on("data", (data: Buffer) => emit(data.toString("utf8")));
+
+    stream.stderr?.on("data", (data: Buffer) => emit(data.toString("utf8")));
 
     stream.on("close", (code: number) => {
       exitCode = code ?? 0;
+      const trailing = redactor.flush();
+      if (trailing) {
+        if (!bufferConsumed) initialChunks.push(trailing);
+        onData(trailing);
+      }
       try { client.end(); } catch {}
     });
 
@@ -459,9 +481,7 @@ export class SshManager implements ConnectionManager {
 
     return new Promise<PtyHandle>((resolve, reject) => {
       const hasSudo = /\bsudo\b/.test(command);
-      const finalCommand = hasSudo && config.password
-        ? command.replace(/\bsudo\b/g, "sudo -S")
-        : command;
+      const finalCommand = hasSudo ? rewriteSudoCommand(command, config.password) : command;
 
       const ptyOpts = { term: "xterm-256color", cols, rows };
       client.exec(finalCommand, { pty: ptyOpts }, (err: any, stream: any) => {
@@ -471,7 +491,7 @@ export class SshManager implements ConnectionManager {
           return;
         }
 
-        const handle = this.wrapPtyStream(client, stream, onData);
+        const handle = this.wrapPtyStream(client, stream, onData, hasSudo ? config.password : undefined);
 
         if (hasSudo && config.password) {
           stream.write(config.password + "\n");

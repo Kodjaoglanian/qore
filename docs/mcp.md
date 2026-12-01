@@ -56,7 +56,7 @@ The MCP server runs as a subprocess of the AI client and communicates via JSON-R
 
 1. The AI model sends a JSON-RPC request (for example, `tools/call` with `ssh_exec`) to the MCP server over stdin.
 2. The MCP server resolves the connection name (for example, `pc-casa`) by querying the vault bridge over the Unix socket.
-3. The vault bridge returns the full connection configuration (including credentials) to the MCP server.
+3. The vault bridge authenticates the MCP server with the per-start token and returns only the connection fields required by that connection type (which can include credentials) to the MCP server.
 4. The MCP server executes the operation using the appropriate connection driver (SSH, database, HTTP, etc.).
 5. The result is returned to the AI model as a JSON-RPC response over stdout. Credentials are never included in the response.
 
@@ -65,6 +65,8 @@ The MCP server runs as a subprocess of the AI client and communicates via JSON-R
 MCP SSH tools (`ssh_exec`, `ssh_test`, `ssh_get_info`, `ssh_upload`, `ssh_download`) use `SshManager({ pooled: true })` to keep one authenticated SSH session per host alive for up to 5 minutes of idle time. The first call performs the SSH handshake; subsequent calls reuse the existing session immediately.
 
 `ssh_exec`, `ssh_test`, and `ssh_get_info` append a `[timing]` diagnostic line (for example, `[timing] vault=2ms ssh-connect=0ms (reused) exec=45ms`) so you can distinguish handshake overhead from network/command latency.
+
+SSH connections use trust-on-first-use host key verification. Fingerprints are stored in `~/.qore/known_hosts`; a changed key fails with a mismatch error showing the expected and received `SHA256:` fingerprints. After verifying a legitimate key rotation out-of-band, remove the corresponding `host:port` entry (or use the exported `removeSshHostKey(host, port)` helper) and connect again to trust the new key. Password-based `sudo` output is sanitized so the password is not returned in MCP command output.
 
 ### Protocol Version
 
@@ -78,14 +80,19 @@ The server implements MCP protocol version `2025-03-26` with stdio transport.
 
 - Credentials are stored encrypted at rest using AES-256-GCM with scrypt key derivation.
 - The vault is decrypted in memory only when the TUI is unlocked.
-- The MCP server receives connection configurations (including credentials) from the vault bridge to execute operations, but credentials are never returned to the AI model.
+- The MCP server receives scoped connection configurations (including only the credentials required by the relevant driver) from the vault bridge to execute operations, but credentials are never returned to the AI model.
 - MCP tool responses contain only operation results (command output, query results, status messages).
 
 ### Socket Security
 
-- The Unix socket is created at `~/.qore/qore.sock` with permissions `0600` (owner read/write only).
-- Only processes running as the same user can connect to the socket.
-- The socket file is removed on vault lock, TUI exit, and process signals (SIGTERM, SIGINT).
+- The Unix socket is created at `~/.qore/qore.sock` with permissions `0600` (owner read/write only). When the vault bridge starts, it also generates a random 256-bit token and writes it to `~/.qore/qore.token` with permissions `0600`.
+
+- Only processes running as the same user can connect to the socket or read the token.
+- Every vault bridge request must include the current token. Requests without a valid token receive `{ "error": "unauthorized" }` and are disconnected.
+- The token is regenerated on every bridge start. MCP clients must not cache it across qore restarts.
+- Socket and token files are removed on vault lock, TUI exit, and process signals (SIGTERM, SIGINT).
+- Before binding, qore probes an existing socket path. A socket owned by a live process is left untouched; only a stale socket file is removed.
+
 
 ### Vault Lock Behavior
 
@@ -185,7 +192,7 @@ qore mcp --help
 Output:
 
 ```text
-Qore MCP Server v0.7.6
+Qore MCP Server v0.15.1
 
 Usage:
   qore mcp              Start the MCP server (stdio transport)
@@ -336,6 +343,10 @@ The MCP server provides 4 prompt templates that guide the AI model through commo
 ### "Vault locked -- unlock in qore TUI first"
 
 The Qore TUI is not running or the vault is locked. Start the TUI with `qore` and enter your master password to unlock the vault.
+
+### "Vault socket authentication failed"
+
+The MCP server could not read the current socket token, or the token changed after qore was restarted. Verify that the MCP client runs as the same OS user, restart the MCP client after restarting qore, and check that `~/.qore/qore.token` exists while the vault is unlocked. Do not copy the token into client configuration; `qore mcp` reads it automatically.
 
 ### "Docker daemon is not available"
 

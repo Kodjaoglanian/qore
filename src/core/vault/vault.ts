@@ -1,13 +1,10 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, renameSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { deriveKey, encrypt, decrypt, generateSalt, zeroKey, type EncryptedPayload } from "./crypto.js";
 import type { ConnectionConfig, ConnectionGroup, VaultData, VaultMeta } from "./types.js";
+import { qoreDir } from "../paths.js";
 
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 function vaultFile(): string { return join(qoreDir(), "vault.enc"); }
 function metaFile(): string { return join(qoreDir(), "vault.meta.json"); }
 function backupDir(): string { return join(qoreDir(), "backups"); }

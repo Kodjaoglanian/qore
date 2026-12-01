@@ -1,12 +1,9 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import type { StorageProvider, BucketInfo, FileInfo } from "../types.js";
+import { qoreDir } from "../paths.js";
 
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 function storageDir(): string { return join(qoreDir(), "storage"); }
 function dbPath(): string { return join(qoreDir(), "metadata.db"); }
 

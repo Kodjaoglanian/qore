@@ -327,9 +327,9 @@ export function App() {
   const handleVaultUnlock = useCallback((v: Vault) => {
     setVault(v);
     const bridge = new SocketBridge(v);
-    if (bridge.start()) {
-      setSocketBridge(bridge);
-    }
+    void bridge.start().then((started) => {
+      if (started) setSocketBridge(bridge);
+    });
     showToast("Vault unlocked");
   }, [showToast]);
 

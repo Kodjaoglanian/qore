@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
+import { qoreDir } from "./paths.js";
 
 export type ThemeName = "torlink" | "cyber" | "emerald" | "amber" | "rose";
 
@@ -16,9 +16,6 @@ const DEFAULT_CONFIG: QoreConfig = {
   checkUpdates: true,
 };
 
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 
 function configFile(): string {
   return join(qoreDir(), "config.json");
