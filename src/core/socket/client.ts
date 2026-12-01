@@ -18,11 +18,17 @@ export class LineSocketClient {
         finish({ error: "timeout" });
       }, timeoutMs);
 
+      const closeSocket = (socket: any) => {
+        try {
+          if (typeof socket?.terminate === "function") socket.terminate();
+          else socket?.end();
+        } catch {}
+      };
       const finish = (value: any) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        try { socketRef?.end(); } catch {}
+        closeSocket(socketRef);
         resolve(value);
       };
 
@@ -46,10 +52,11 @@ export class LineSocketClient {
         const id = randomUUID();
         const decoder = new TextDecoder();
         let buffer = "";
-        socketRef = Bun.connect({
+        const connectPromise = Bun.connect({
           unix: this.opts.socketPath,
           socket: {
             open: (socket: any) => {
+              socketRef = socket;
               socket.write(JSON.stringify({ ...extra, v: 1, id, token, op }) + "\n");
             },
             data: (socket: any, chunk: Uint8Array) => {
@@ -81,6 +88,12 @@ export class LineSocketClient {
             },
           },
         } as any);
+        void connectPromise.then((socket: any) => {
+          socketRef = socket;
+          if (settled) closeSocket(socket);
+        }).catch(() => {
+          finish({ error: "socket_unreachable" });
+        });
       } catch {
         finish({ error: "socket_unreachable" });
       }
