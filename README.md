@@ -711,7 +711,7 @@ bun test
 
 ## Testing
 
-Tests are written with `bun:test` across the files in `tests/` (49 tests):
+Tests are written with `bun:test` across the files in `tests/`:
 
 ```bash
 bun test
