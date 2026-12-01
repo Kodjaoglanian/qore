@@ -557,7 +557,7 @@ export function App() {
   const screenFocused = !paletteOpen;
 
   return (
-    <Box key={`theme-${themeTick}-vault-${vaultTick}`} flexDirection="column" width={termWidth} height={termHeight} overflow="hidden">
+    <Box key={`theme-${themeTick}`} flexDirection="column" width={termWidth} height={termHeight} overflow="hidden">
       <StatusBar
         mode={SCREEN_TITLES[screen]}
         dockerStatus={dockerStatus}
