@@ -110,6 +110,7 @@ export class SocketBridge {
   private tokenFile = "";
   private buffers = new Map<any, string>();
   private stopping = false;
+  private ownsSocket = false;
   private readonly onExit = () => this.stop();
   private readonly onSignal = () => this.stop();
 
@@ -119,15 +120,17 @@ export class SocketBridge {
 
   async start(): Promise<boolean> {
     const sp = socketPath();
-    this.socketFile = sp;
     this.tokenFile = tokenPath();
 
     if (existsSync(sp)) {
       if (await isSocketListenerActive(sp)) {
+        this.socketFile = "";
+        this.ownsSocket = false;
         return false;
       }
       try { unlinkSync(sp); } catch {}
     }
+    this.socketFile = sp;
 
     try {
       ensureQoreDir();
@@ -151,6 +154,7 @@ export class SocketBridge {
       }
 
       chmodSync(sp, 0o600);
+      this.ownsSocket = true;
 
       process.on("SIGTERM", this.onSignal);
       process.on("SIGINT", this.onSignal);
@@ -176,9 +180,10 @@ export class SocketBridge {
       try { this.server.stop(true); } catch {}
       this.server = null;
     }
-    if (this.socketFile && existsSync(this.socketFile)) {
+    if (this.ownsSocket && this.socketFile && existsSync(this.socketFile)) {
       try { unlinkSync(this.socketFile); } catch {}
     }
+    this.ownsSocket = false;
     this.removeTokenFile();
     this.buffers.clear();
   }

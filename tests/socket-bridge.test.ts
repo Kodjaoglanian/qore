@@ -108,6 +108,7 @@ describe("Vault socket bridge authentication", () => {
     const firstStat = statSync(socketPath());
     const second = new SocketBridge(fakeVault());
     expect(await second.start()).toBe(false);
+    second.stop();
     const secondStat = statSync(socketPath());
     expect(secondStat.ino).toBe(firstStat.ino);
 
