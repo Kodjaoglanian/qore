@@ -4,12 +4,8 @@ import {
   parseMessage, isRequest, makeResult, makeError,
   PARSE_ERROR, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR,
 } from "./protocol.js";
-import { sshTools } from "./tools/ssh.js";
-import { discoverTools } from "./tools/discover.js";
-import { dockerTools } from "./tools/docker.js";
-import { databaseTools } from "./tools/database.js";
-import { systemTools } from "./tools/system.js";
-import { httpTools } from "./tools/http.js";
+import { allTools } from "./tools/index.js";
+import { VaultClient } from "./vault-client.js";
 import { listResources, readResource } from "./resources.js";
 import { prompts } from "./prompts.js";
 import { createMcpLogger, getMcpConfig, getServerInfo, type McpConfig, type McpLogger } from "./config.js";
@@ -21,12 +17,14 @@ export class McpServer {
   private initialized = false;
   private config: McpConfig;
   private logger: McpLogger;
+  private vaultClient: VaultClient;
 
   constructor(config: McpConfig = getMcpConfig()) {
     this.config = config;
     this.logger = createMcpLogger(config.logLevel);
+    this.vaultClient = new VaultClient();
     this.registry = new ToolRegistry();
-    for (const tool of [...sshTools, ...discoverTools, ...dockerTools, ...databaseTools, ...systemTools, ...httpTools]) {
+    for (const tool of allTools) {
       this.registry.register(tool);
     }
   }
@@ -107,8 +105,9 @@ export class McpServer {
             return makeError(req.id, INVALID_PARAMS, "Missing tool name");
           }
           try {
-            this.logger.debug(`Calling tool: ${name}`);
-            const result = await this.registry.call(name, args);
+            this.logger.debug(`Proxying tool to daemon: ${name}`);
+            this.registry.validateCall(name, args);
+            const result = await this.vaultClient.exec(name, args);
             return makeResult(req.id, {
               content: [{ type: "text", text: result }],
               isError: false,
