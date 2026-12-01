@@ -1,12 +1,12 @@
 import { version } from "../../package.json";
-import { qoreDir as centralQoreDir, vaultSocketPath } from "../core/paths.js";
+import { qoreDir as centralQoreDir, daemonSocketPath } from "../core/paths.js";
 
 export function qoreDir(): string {
   return centralQoreDir();
 }
 
 export function socketPath(): string {
-  return vaultSocketPath();
+  return daemonSocketPath();
 }
 
 export type McpLogLevel = "debug" | "info" | "warn" | "error";
@@ -35,7 +35,7 @@ export function parseLogLevel(value: string | undefined): McpLogLevel {
 
 export function getMcpConfig(): McpConfig {
   return {
-    socketPath: vaultSocketPath(),
+    socketPath: daemonSocketPath(),
     logLevel: parseLogLevel(process.env.QORE_LOG_LEVEL),
   };
 }
