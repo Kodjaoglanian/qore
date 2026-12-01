@@ -1,5 +1,5 @@
 import type { ToolDef } from "../registry.js";
-import { VaultClient } from "../vault-client.js";
+import { VaultClient, vaultErrorMessage } from "../vault-client.js";
 import { SshManager } from "../../core/connections/ssh.js";
 import type { ConnectionConfig } from "../../core/vault/types.js";
 
@@ -14,9 +14,7 @@ function timingLine(mgr: SshManager, vaultMs: number): string {
 async function getConnection(name: string): Promise<ConnectionConfig> {
   const resp = await vaultClient.getConnection(name);
   if ("error" in resp) {
-    throw new Error(resp.error === "vault_locked"
-      ? "Vault locked — unlock in qore TUI first"
-      : `Connection "${name}" not found`);
+    throw new Error(vaultErrorMessage(resp.error, name));
   }
   return resp.config;
 }
@@ -32,9 +30,7 @@ export const sshTools: ToolDef[] = [
     handler: async () => {
       const resp = await vaultClient.listConnections();
       if ("error" in resp) {
-        return resp.error === "vault_locked"
-          ? "Vault locked — unlock in qore TUI first"
-          : `Error: ${resp.error}`;
+        return vaultErrorMessage(resp.error);
       }
       const sshConns = resp.connections.filter(c => c.type === "ssh");
       if (sshConns.length === 0) return "No SSH connections saved.";

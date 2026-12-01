@@ -1,5 +1,5 @@
 import type { ToolDef } from "../registry.js";
-import { VaultClient } from "../vault-client.js";
+import { VaultClient, vaultErrorMessage } from "../vault-client.js";
 import { getManager, type DatabaseManager, type QueryResult } from "../../core/connections/manager.js";
 import type { ConnectionConfig } from "../../core/vault/types.js";
 
@@ -8,9 +8,7 @@ const vaultClient = new VaultClient();
 async function getDbConnection(name: string): Promise<{ config: ConnectionConfig; mgr: DatabaseManager }> {
   const resp = await vaultClient.getConnection(name);
   if ("error" in resp) {
-    throw new Error(resp.error === "vault_locked"
-      ? "Vault locked — unlock in qore TUI first"
-      : `Connection "${name}" not found`);
+    throw new Error(vaultErrorMessage(resp.error, name));
   }
   const mgr = getManager(resp.config.type);
   if (!mgr || !("listDatabases" in mgr)) {

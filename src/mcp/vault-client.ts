@@ -1,9 +1,28 @@
-import { join } from "node:path";
-import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import type { ConnectionConfig } from "../core/vault/types.js";
+import { vaultSocketPath, vaultTokenPath } from "../core/paths.js";
 
 function socketPath(): string {
-  return join(process.env.QORE_HOME ?? join(homedir(), ".qore"), "qore.sock");
+  return vaultSocketPath();
+}
+
+function tokenPath(): string {
+  return vaultTokenPath();
+}
+
+function readSocketToken(): string | null {
+  try {
+    return readFileSync(tokenPath(), "utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export function vaultErrorMessage(error: string, connectionName?: string): string {
+  if (error === "vault_locked") return "Vault locked — unlock in qore TUI first";
+  if (error === "unauthorized") return "Vault socket authentication failed — restart qore and the MCP client";
+  if (error === "connection_not_found") return `Connection "${connectionName}" not found`;
+  return `Vault socket error: ${error}`;
 }
 
 export interface VaultListResponse {
@@ -36,11 +55,17 @@ export class VaultClient {
       };
 
       try {
+        const token = readSocketToken();
+        if (!token) {
+          done({ error: "unauthorized" });
+          return;
+        }
+
         Bun.connect({
           unix: socketPath(),
           socket: {
             open(s: any) {
-              const msg = JSON.stringify({ op, ...extra }) + "\n";
+              const msg = JSON.stringify({ op, token, ...extra }) + "\n";
               s.write(msg);
             },
             data(_s: any, chunk: Uint8Array) {
@@ -99,4 +124,4 @@ export class VaultClient {
   }
 }
 
-export { socketPath };
+export { socketPath, tokenPath };
