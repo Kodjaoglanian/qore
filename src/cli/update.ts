@@ -540,8 +540,8 @@ export function handleCliArgs(args: string[]): Promise<void> | null {
     qore mcp --help       Show this help message
 
   The MCP server exposes qore's infrastructure tools to AI models.
-  Requires qore daemon (or an unlocked standalone TUI bridge) for
-  connection-dependent tools (SSH, DB, HTTP).
+  Requires qore daemon (or an unlocked standalone TUI bridge);
+  all tool execution is brokered and fails while the vault is locked.
 
   Environment:
     QORE_SOCKET_PATH      Override daemon socket path (default: $XDG_RUNTIME_DIR/qore/qore.sock)

@@ -21,56 +21,82 @@ The Qore MCP (Model Context Protocol) server exposes infrastructure management c
 
 ## Overview
 
-The MCP server runs as a subprocess of the AI client and communicates via JSON-RPC 2.0 over stdin/stdout. It connects to the Qore TUI through a Unix socket to retrieve connection configurations on demand, enabling the AI model to perform infrastructure operations without ever handling credentials directly.
+`qore mcp` is a stdio JSON-RPC proxy. It exposes the same tool names, descriptions, and schemas as before, but it does **not** hold vault secrets and does not execute infrastructure operations itself. Every `tools/call` is forwarded to the qore daemon as an `exec` operation over a token-authenticated Unix socket.
+
+The daemon is the only long-lived process that decrypts the vault and executes SSH, Docker, database, HTTP, system, and discovery operations. If the daemon is unavailable but an unlocked standalone qore TUI is already running, `qore mcp` can use that TUI's compatibility bridge through the same `exec` protocol.
 
 ### Quick Start
 
-1. Start the Qore TUI and unlock the vault:
+1. Install and start the daemon once per login session (Linux systemd user session):
    ```bash
-   qore
+   qore daemon install
+   systemctl --user daemon-reload
+   systemctl --user enable --now qore.service
    ```
 
-2. Add the Qore MCP server to your AI client configuration (see [Configuration](#configuration)).
+   Or run it manually in a terminal:
+   ```bash
+   qore daemon
+   ```
 
-3. The AI model can now:
-   - Discover ports, containers, daemons, system info, processes, and services
-   - Manage Docker containers (start, stop, restart, remove, logs, stats, exec)
-   - Execute SSH commands on remote servers
-   - Query databases (PostgreSQL, MySQL, MongoDB)
-   - Make HTTP API requests
-   - Kill processes and control systemd services
-   - Inspect network interfaces, routes, and firewall rules
+2. Unlock the vault once per session:
+   ```bash
+   qore unlock
+   qore status
+   ```
+
+3. Add the Qore MCP server to your AI client configuration (see [Configuration](#configuration)). The client configuration did not change: it still runs `qore mcp`.
+
+Without systemd linger, the systemd user manager stops the daemon at logout/reboot/shutdown. That is intentional: the in-memory key disappears and the vault is locked again. There is no inactivity timer, screen-lock hook, or suspend hook; the vault remains unlocked until `qore lock` or the end of the session.
 
 ---
 
 ## Architecture
 
 ```text
-+-------------+     JSON-RPC      +--------------+     Unix Socket     +--------------+
-|  AI Model   | <--------------> |  qore mcp    | <-----------------> |  qore TUI    |
-| (Claude/GPT)|    (stdio)       |  (subprocess)|  ~/.qore/qore.sock  |  (vault)     |
-+-------------+                  +--------------+                     +--------------+
++-------------+   JSON-RPC/stdio   +-------------+   versioned Unix socket   +--------------+
+|  AI client  | <----------------> |  qore mcp   | <-----------------------> | qore daemon  |
+|             |                    |  no secrets |  $XDG_RUNTIME_DIR/qore/   | vault + exec |
++-------------+                    +-------------+  qore.sock                 +--------------+
+                                                                          ^
+                                                                          | same exec protocol
+                                                                   +-------------+
+                                                                   | qore TUI    |
+                                                                   | fallback    |
+                                                                   +-------------+
 ```
 
 ### Data Flow
 
-1. The AI model sends a JSON-RPC request (for example, `tools/call` with `ssh_exec`) to the MCP server over stdin.
-2. The MCP server resolves the connection name (for example, `pc-casa`) by querying the vault bridge over the Unix socket.
-3. The vault bridge authenticates the MCP server with the per-start token and returns only the connection fields required by that connection type (which can include credentials) to the MCP server.
-4. The MCP server executes the operation using the appropriate connection driver (SSH, database, HTTP, etc.).
-5. The result is returned to the AI model as a JSON-RPC response over stdout. Credentials are never included in the response.
+1. The AI client sends `tools/call` to `qore mcp` over stdio.
+2. `qore mcp` validates the public tool schema and sends `{ "v": 1, "op": "exec", "tool": ..., "args": ... }` to the daemon socket.
+3. The daemon authenticates the request with the per-start token, verifies the peer uid on Linux, resolves the connection internally, executes the driver, and redacts known vault secret values from results and errors.
+4. Only the operation result returns to the AI client. `qore mcp` never receives a credential.
+5. `qore://connections` uses `list_connections`, which returns only id/name/type/host/port. Internal resource reads for probe, Docker, and system information are also daemon `exec` calls.
+
+### Socket Protocol
+
+Messages are newline-delimited JSON objects. Requests are versioned as `{ "v": 1, "id": ..., "token": ..., "op": ... }`; responses echo the correlation `id`. The server supports fragmented and batched lines and enforces a 1 MiB message limit.
+
+Public operations include:
+
+- `status` — locked/unlocked, version, pid, uptime; no secrets
+- `unlock`, `lock`
+- `list_connections` — metadata only
+- `exec` — execute an MCP tool inside the daemon
+- connection/group editing operations used by the TUI
+
+The old public `get_connection` operation was removed. `get_connection_for_edit` is the only operation that can return a full connection including secrets. It exists because the interactive TUI sometimes needs a complete config to edit or open an interactive session. This is a deliberate trusted-TUI exception, not a general MCP API.
 
 ### SSH Connection Pooling
 
-MCP SSH tools (`ssh_exec`, `ssh_test`, `ssh_get_info`, `ssh_upload`, `ssh_download`) use `SshManager({ pooled: true })` to keep one authenticated SSH session per host alive for up to 5 minutes of idle time. The first call performs the SSH handshake; subsequent calls reuse the existing session immediately.
+MCP SSH tools (`ssh_exec`, `ssh_test`, `ssh_get_info`, `ssh_upload`, `ssh_download`) use `SshManager({ pooled: true })` in the daemon to keep one authenticated SSH session per host alive for up to 5 minutes of idle time. `lock` closes the pool.
 
-`ssh_exec`, `ssh_test`, and `ssh_get_info` append a `[timing]` diagnostic line (for example, `[timing] vault=2ms ssh-connect=0ms (reused) exec=45ms`) so you can distinguish handshake overhead from network/command latency.
-
-SSH connections use trust-on-first-use host key verification. Fingerprints are stored in `~/.qore/known_hosts`; a changed key fails with a mismatch error showing the expected and received `SHA256:` fingerprints. After verifying a legitimate key rotation out-of-band, remove the corresponding `host:port` entry (or use the exported `removeSshHostKey(host, port)` helper) and connect again to trust the new key. Password-based `sudo` output is sanitized so the password is not returned in MCP command output.
+SSH connections use trust-on-first-use host key verification. Fingerprints are stored in `~/.qore/known_hosts`; a changed key fails with a mismatch error showing the expected and received `SHA256:` fingerprints. Password-based `sudo` output is sanitized so the password is not returned in MCP command output.
 
 ### Protocol Version
 
-The server implements MCP protocol version `2025-03-26` with stdio transport.
+The MCP server implements MCP protocol version `2025-03-26` with stdio transport. The local qore socket protocol is independent and currently versioned as `v: 1`.
 
 ---
 
@@ -79,30 +105,34 @@ The server implements MCP protocol version `2025-03-26` with stdio transport.
 ### Credential Isolation
 
 - Credentials are stored encrypted at rest using AES-256-GCM with scrypt key derivation.
-- The vault is decrypted in memory only when the TUI is unlocked.
-- The MCP server receives scoped connection configurations (including only the credentials required by the relevant driver) from the vault bridge to execute operations, but credentials are never returned to the AI model.
-- MCP tool responses contain only operation results (command output, query results, status messages).
+- The daemon decrypts the vault only after `qore unlock` (or unlock through the TUI).
+- `qore mcp` is a proxy without secrets; compromising or inspecting its process memory does not expose vault credentials.
+- Tool responses contain operation results, not connection objects. Known vault secret values are redacted from daemon results and errors before they cross the socket.
+- When the session ends and the daemon stops, nothing on disk can decrypt the vault without the master password.
 
 ### Socket Security
 
-- The Unix socket is created at `~/.qore/qore.sock` with permissions `0600` (owner read/write only). When the vault bridge starts, it also generates a random 256-bit token and writes it to `~/.qore/qore.token` with permissions `0600`.
+- The daemon socket is `$XDG_RUNTIME_DIR/qore/qore.sock` (or `$QORE_HOME/qore.sock` when `XDG_RUNTIME_DIR` is unavailable), created with mode `0600` inside a `0700` runtime directory. `QORE_SOCKET_PATH` overrides it.
+- A random 256-bit token is written to `$XDG_RUNTIME_DIR/qore/daemon.token` with mode `0600` on every daemon start and removed on shutdown. Comparison uses `timingSafeEqual`.
+- On Linux, the daemon uses `SO_PEERCRED` through Bun's exposed unix-socket fd and rejects peers that are not the same uid. On other Unix platforms this peer credential API is not available through the portable implementation, so enforcement relies on the runtime directory permissions, socket mode, and token.
+- A live socket owned by another instance is never removed; only stale socket files are replaced. A PID lock prevents a second daemon.
+- The standalone TUI compatibility bridge uses the same protocol core at the legacy qore-home socket/token paths. It is only used when no daemon socket is reachable.
 
-- Only processes running as the same user can connect to the socket or read the token.
-- Every vault bridge request must include the current token. Requests without a valid token receive `{ "error": "unauthorized" }` and are disconnected.
-- The token is regenerated on every bridge start. MCP clients must not cache it across qore restarts.
-- Socket and token files are removed on vault lock, TUI exit, and process signals (SIGTERM, SIGINT).
-- Before binding, qore probes an existing socket path. A socket owned by a live process is left untouched; only a stale socket file is removed.
+### Threat Model and Trade-off
 
+While the vault is unlocked, a process running as the same user that can read the token can ask the daemon to execute powerful infrastructure operations. That is the intended session model. The general public protocol does not provide a way to copy secrets out of the daemon.
+
+The exception is `get_connection_for_edit`: Unix sockets cannot cryptographically distinguish the trusted qore TUI from another same-user process. Consequently, a malicious process already running as the same user with access to the token could also call that edit operation. This is an explicit trade-off required for interactive editing/SSH sessions, not a hidden guarantee. The design still prevents secrets from being exposed to AI clients or written into MCP configuration, and it guarantees that after logout/`qore lock` no on-disk file can decrypt the vault without the master password.
 
 ### Vault Lock Behavior
 
-When the vault is locked, connection-dependent tools (SSH, database, HTTP) return:
+When the vault is locked, all daemon `exec` and `list_connections` calls return:
 
 ```text
-Vault locked -- unlock in qore TUI first
+Vault locked — run "qore unlock"
 ```
 
-Discovery tools (ports, containers, daemons, system info, processes, services, network) continue to function without the vault, as they probe the local machine directly.
+The daemon also asks `notify-send` to display an unlock reminder at most once per minute. If `notify-send` is unavailable, the failure is only logged.
 
 ---
 
@@ -199,11 +229,11 @@ Usage:
   qore mcp --help       Show this help message
 
 The MCP server exposes qore's infrastructure tools to AI models.
-Requires the qore TUI to be running with vault unlocked for
-connection-dependent tools (SSH, DB, HTTP).
+Requires qore daemon (or an unlocked standalone TUI bridge);
+all tool execution is brokered and fails while the vault is locked.
 
 Environment:
-  QORE_SOCKET_PATH      Override socket path (default: ~/.qore/qore.sock)
+  QORE_SOCKET_PATH      Override daemon socket path (default: $XDG_RUNTIME_DIR/qore/qore.sock)
   QORE_LOG_LEVEL        Log level: debug|info|warn|error (default: info)
 
 See: docs/mcp.md for configuration examples.
@@ -318,15 +348,15 @@ The MCP server provides 4 prompt templates that guide the AI model through commo
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `QORE_SOCKET_PATH` | Override the vault Unix socket path | `~/.qore/qore.sock` |
+| `QORE_SOCKET_PATH` | Override the daemon Unix socket path | `$XDG_RUNTIME_DIR/qore/qore.sock` |
 | `QORE_LOG_LEVEL` | Log level: `debug`, `info`, `warn`, `error` | `info` |
 
 ---
 
 ## Requirements
 
-- **Qore TUI must be running** with the vault unlocked for connection-dependent tools (SSH, database, HTTP).
-- **Discovery tools** (ports, containers, daemons, system info, processes, services, network) work without the vault. They probe the local machine directly.
+- **qore daemon must be running and unlocked** for all MCP tool execution (`qore daemon` or the systemd user unit, then `qore unlock`). An unlocked standalone TUI bridge is a compatibility fallback.
+- **All tool families** (SSH, Docker, database, HTTP, system, discovery) are brokered by the daemon and return the locked error while the vault is locked.
 - **Docker tools** require Docker daemon access via `/var/run/docker.sock`. Ensure your user is in the `docker` group:
   ```bash
   sudo usermod -aG docker $USER
@@ -340,13 +370,13 @@ The MCP server provides 4 prompt templates that guide the AI model through commo
 
 ## Troubleshooting
 
-### "Vault locked -- unlock in qore TUI first"
+### "Vault locked — run \"qore unlock\""
 
-The Qore TUI is not running or the vault is locked. Start the TUI with `qore` and enter your master password to unlock the vault.
+The daemon is running but the vault is locked. Run `qore unlock` in an interactive terminal and enter the master password. If you use the TUI, unlocking it forwards the same unlock operation to the daemon.
 
 ### "Vault socket authentication failed"
 
-The MCP server could not read the current socket token, or the token changed after qore was restarted. Verify that the MCP client runs as the same OS user, restart the MCP client after restarting qore, and check that `~/.qore/qore.token` exists while the vault is unlocked. Do not copy the token into client configuration; `qore mcp` reads it automatically.
+The MCP proxy could not read the current socket token, or the token changed after the daemon was restarted. Verify that the MCP client runs as the same OS user, restart the MCP client after restarting qore, and check that `$XDG_RUNTIME_DIR/qore/daemon.token` exists while the daemon is running. Do not copy the token into client configuration; `qore mcp` reads it automatically.
 
 ### "Docker daemon is not available"
 
@@ -362,11 +392,21 @@ Docker is not running or the user lacks permissions to access the Docker socket.
    echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' | qore mcp
    ```
 
+### "qore daemon is not running"
+
+Start it manually with `qore daemon` or install/enable the user unit:
+
+```bash
+qore daemon install
+systemctl --user daemon-reload
+systemctl --user enable --now qore.service
+```
+
 ### Socket file not created
 
-The socket file (`~/.qore/qore.sock`) is created when the vault is unlocked. If it does not appear:
+The daemon socket (`$XDG_RUNTIME_DIR/qore/qore.sock`) is created when the daemon starts, even while the vault is locked. If it does not appear:
 
-1. Verify the vault is unlocked in the TUI.
-2. Check for error messages in the TUI status bar.
-3. Verify the `~/.qore/` directory exists and is writable.
+1. Run `qore status` and inspect the reported error.
+2. Check daemon logs with `journalctl --user -u qore.service` when using systemd.
+3. Verify `$XDG_RUNTIME_DIR` exists and is owned by your user.
 4. If `QORE_SOCKET_PATH` is set, verify the custom path is valid and the parent directory exists.
