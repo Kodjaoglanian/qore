@@ -1,11 +1,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { qoreDir } from "./paths.js";
 
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 function healthFile(): string { return join(qoreDir(), "health.json"); }
 
 export interface HealthCheck {

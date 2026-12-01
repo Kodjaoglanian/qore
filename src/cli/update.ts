@@ -1,14 +1,11 @@
 import { version } from "../../package.json";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { existsSync, copyFileSync, unlinkSync, mkdirSync, createReadStream, statSync, chmodSync } from "node:fs";
 import { compareVersions } from "../core/updater.js";
 import { createHash } from "node:crypto";
+import { qoreDir } from "../core/paths.js";
 
 const REPO = "Kodjaoglanian/qore";
-function qoreDir(): string {
-  return process.env.QORE_HOME ?? join(homedir(), ".qore");
-}
 function vaultFile(): string { return join(qoreDir(), "vault.enc"); }
 function metaFile(): string { return join(qoreDir(), "vault.meta.json"); }
 function guardDir(): string { return join(qoreDir(), ".update-guard"); }
