@@ -50,6 +50,7 @@ Manages encrypted credentials for all external connections.
 - `crypto.ts`: scrypt key derivation (N=2^17, r=8, p=1) + AES-256-GCM authenticated encryption using `node:crypto`.
 - `vault.ts`: Manages `~/.qore/vault.enc` — init (refuses overwrite), forceInit (with backup), unlock, add/update/remove connections, change password, automatic backup rotation (max 5 in `~/.qore/backups/`), restore. Key is zeroed on lock.
 - `types.ts`: `ConnectionConfig` interface — generic, supports redis, postgres, mysql, mongo, s3, http, ssh, git, vmware.
+- `socket-bridge.ts`: Local Unix socket bridge for MCP vault access. Requires a per-start random token stored in `~/.qore/qore.token` (0600), uses timing-safe comparison, rejects unauthorized callers, never removes a live socket owned by another instance, and returns only type-scoped connection fields needed by consumers.
 
 ### 2c. Connection Managers (`src/core/connections/`)
 
@@ -62,7 +63,7 @@ Protocol-level integrations with real services. No mocks, no vendor lock-in.
 - `mysql.ts`: MySQL driver via `mysql2/promise`. Works with MySQL, MariaDB.
 - `mongo.ts`: MongoDB wire protocol via `mongodb` driver. Works with MongoDB, FerretDB.
 - `http.ts`: Generic HTTP/REST client via `fetch`. GET, POST, PUT, PATCH, DELETE.
-- `ssh.ts`: SSH remote manager via `ssh2`. Exec commands, SFTP upload/download, journalctl/syslog logs, Docker container management, systemd service control, PTY for interactive commands (edit, deploy, tail -f, interactive shell), security audit, server snapshots, Docker Compose management, git-status, firewall (UFW), ports scanning. SSH Interactive Shell via `shell` command opens a full bash terminal with Ctrl+D exit.
+- `ssh.ts`: SSH remote manager via `ssh2`. Exec commands, SFTP upload/download, journalctl/syslog logs, Docker container management, systemd service control, PTY for interactive commands (edit, deploy, tail -f, interactive shell), security audit, server snapshots, Docker Compose management, git-status, firewall (UFW), ports scanning. SSH Interactive Shell via `shell` command opens a full bash terminal with Ctrl+D exit. Host keys use TOFU verification with SHA-256 fingerprints in `~/.qore/known_hosts` (`ssh-host-keys.ts`); changed keys are rejected and `removeSshHostKey()` is the explicit retrust mechanism. Password sudo uses `sudo -S -p ''`, avoids PTYs for non-interactive exec, and redacts passwords from output.
 - `git.ts`: Git repository manager via local `git` CLI (`Bun.spawn`). Status, diff, branches, log graph, stage/unstage, commit, checkout, createBranch, deleteBranch, merge, rebase, fetch, pull, push, cherry-pick, revert, amend, blame, tags, remotes, addRemote, exec.
 - `vmware.ts`: VMware vSphere REST API via `fetch`. vCenter session-based auth, VM lifecycle (power on/off/reset/suspend), snapshot management (create/revert/delete), host/datastore/network monitoring, async task tracking, events and alarms retrieval. Supports insecure TLS for self-signed certs.
 
@@ -117,7 +118,7 @@ The pipeline is split into 3 workflows:
 - Calls `build.yml` via `workflow_call` (DRY — no build duplication)
 - Verifies all 4 artifacts exist before creating release
 - Auto-generates changelog from conventional commits (feat/fix/refactor/docs/test/chore)
-- Attaches binaries + install scripts to GitHub Release
+- Generates `SHA256SUMS` for all binaries and attaches binaries, checksum manifest, and install scripts to GitHub Release
 
 ### Release commands
 
@@ -182,3 +183,6 @@ bun run release:minor
 - [ ] Expand test coverage (connection managers, SSH commands, UI components).
 - [ ] Add linting (eslint/biome) to CI pipeline.
 - [x] VMware vSphere connection manager (VM power control, snapshots, hosts, datastores, events, task monitoring).
+- [x] Vault socket authentication token, scoped credential projection, and live/stale socket protection.
+- [x] SSH TOFU host key verification and sudo password output redaction.
+- [x] Release/install/update SHA-256 verification with `.bak` rollback.
