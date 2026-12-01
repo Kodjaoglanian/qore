@@ -162,6 +162,14 @@ export class SocketBridge {
 
       return true;
     } catch {
+      if (this.server) {
+        try { this.server.stop(true); } catch {}
+        this.server = null;
+        if (this.socketFile && existsSync(this.socketFile)) {
+          try { unlinkSync(this.socketFile); } catch {}
+        }
+      }
+      this.ownsSocket = false;
       this.removeTokenFile();
       return false;
     }
