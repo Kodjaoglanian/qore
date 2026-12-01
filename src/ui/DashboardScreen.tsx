@@ -15,6 +15,7 @@ import { getManager, type QuickStatus } from "../core/connections/manager.js";
 
 interface DashboardScreenProps {
   vault: Vault;
+  checkConnection?: (conn: ConnectionConfig) => Promise<QuickStatus>;
   onConnect: (conn: ConnectionConfig) => void;
   onBack: () => void;
   onOpenHealth?: () => void;
@@ -32,6 +33,7 @@ const DASH_COMPLETIONS = ["refresh", "auto", "health", "filter ", "connect ", "b
 
 export function DashboardScreen({
   vault,
+  checkConnection,
   onConnect,
   onBack,
   onOpenHealth,
@@ -61,11 +63,24 @@ export function DashboardScreen({
 
     const results = await Promise.allSettled(
       conns.map(async (conn) => {
+        const start = Date.now();
+        if (checkConnection) {
+          try {
+            const qs = await checkConnection(conn);
+            return {
+              conn,
+              status: { ...qs, latency: qs.latency ?? Date.now() - start },
+              loading: false,
+              error: null,
+            };
+          } catch (err) {
+            return { conn, status: null, loading: false, error: (err as Error).message };
+          }
+        }
         const manager = getManager(conn.type);
         if (!manager) {
           return { conn, status: null, loading: false, error: "No manager" };
         }
-        const start = Date.now();
         if (manager.quickStatus) {
           try {
             const qs = await manager.quickStatus(conn);
@@ -101,7 +116,7 @@ export function DashboardScreen({
 
     setEntries(newEntries);
     setLastRefresh(Date.now());
-  }, [vault]);
+  }, [vault, checkConnection]);
 
   useEffect(() => {
     checkAll();

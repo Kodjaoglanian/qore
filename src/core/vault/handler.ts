@@ -53,11 +53,12 @@ function errorResponse(error: string, message: string): Record<string, unknown> 
 }
 
 function findConnection(vault: ReturnType<VaultBroker["requireVault"]>, req: any): ConnectionConfig | undefined {
-  if (typeof req.id === "string") return vault.getConnection(req.id);
-  if (typeof req.name === "string") return vault.getConnections().find((c) => c.name === req.name);
+  // req.id is the protocol correlation id, never a connection identifier.
   if (typeof req.connection === "string") {
     return vault.getConnection(req.connection) ?? vault.getConnections().find((c) => c.name === req.connection);
   }
+  if (typeof req.connectionId === "string") return vault.getConnection(req.connectionId);
+  if (typeof req.connectionName === "string") return vault.getConnections().find((c) => c.name === req.connectionName);
   return undefined;
 }
 
@@ -184,17 +185,17 @@ export function createVaultSocketHandler(opts: VaultSocketHandlerOptions) {
       }
 
       case "update_connection": {
-        if (typeof req.id !== "string" || !req.updates || typeof req.updates !== "object" || Array.isArray(req.updates)) {
+        if (typeof req.connectionId !== "string" || !req.updates || typeof req.updates !== "object" || Array.isArray(req.updates)) {
           return errorResponse("invalid_request", "Missing connection id or updates");
         }
-        const conn = vault.updateConnection(req.id, req.updates as Partial<ConnectionConfig>);
+        const conn = vault.updateConnection(req.connectionId, req.updates as Partial<ConnectionConfig>);
         if (!conn) return errorResponse("connection_not_found", "Connection not found");
         return { ok: true, connection: connectionMetadata(conn) };
       }
 
       case "remove_connection": {
-        if (typeof req.id !== "string") return errorResponse("invalid_request", "Missing connection id");
-        return { ok: true, removed: vault.removeConnection(req.id) };
+        if (typeof req.connectionId !== "string") return errorResponse("invalid_request", "Missing connection id");
+        return { ok: true, removed: vault.removeConnection(req.connectionId) };
       }
 
       case "get_connection_for_edit": {
@@ -216,8 +217,8 @@ export function createVaultSocketHandler(opts: VaultSocketHandlerOptions) {
       }
 
       case "remove_group": {
-        if (typeof req.id !== "string") return errorResponse("invalid_request", "Missing group id");
-        return { ok: true, removed: vault.removeGroup(req.id) };
+        if (typeof req.groupId !== "string") return errorResponse("invalid_request", "Missing group id");
+        return { ok: true, removed: vault.removeGroup(req.groupId) };
       }
 
       case "add_to_group": {

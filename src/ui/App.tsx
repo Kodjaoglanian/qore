@@ -18,6 +18,9 @@ import { CommandPalette, type PaletteItem } from "./components/CommandPalette.js
 import { Orchestrator } from "../core/orchestrator.js";
 import { Vault } from "../core/vault/vault.js";
 import { SocketBridge } from "../core/vault/socket-bridge.js";
+import { RemoteVault, isRemoteVault } from "../core/vault/remote-vault.js";
+import { VaultClient } from "../mcp/vault-client.js";
+import { createLocalToolExecutor } from "../mcp/tools/local-executor.js";
 import { loadConfig, saveConfig, type ThemeName } from "../core/config.js";
 import { checkForUpdate, UPDATE_CHECK_INTERVAL_MS, type UpdateInfo } from "../core/updater.js";
 import { LocalS3Provider } from "../core/providers/localS3.js";
@@ -67,7 +70,12 @@ export function App() {
   const [dockerStatus, setDockerStatus] = useState<"connected" | "disconnected" | "scanning">("disconnected");
   const [orchestrator] = useState(() => new Orchestrator());
   const [vault, setVault] = useState<Vault | null>(null);
+  const vaultRef = useRef<Vault | null>(null);
+  const [vaultTick, setVaultTick] = useState(0);
   const [socketBridge, setSocketBridge] = useState<SocketBridge | null>(null);
+  const socketBridgeRef = useRef<SocketBridge | null>(null);
+  const [daemonClient] = useState(() => new VaultClient());
+  const [daemonActive, setDaemonActive] = useState(false);
   const [activeConns, setActiveConns] = useState<ActiveSession[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -85,6 +93,16 @@ export function App() {
   const localPubSubRef = useRef<LocalPubSub | null>(null);
 
   const sessionCounter = useRef(0);
+
+  const updateVault = useCallback((next: Vault | null) => {
+    vaultRef.current = next;
+    setVault(next);
+  }, []);
+
+  const updateSocketBridge = useCallback((next: SocketBridge | null) => {
+    socketBridgeRef.current = next;
+    setSocketBridge(next);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -144,6 +162,77 @@ export function App() {
     }
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+
+    const syncDaemonState = async () => {
+      let status: any = null;
+      try {
+        status = await daemonClient.status();
+      } catch {
+        status = { error: "socket_unreachable" };
+      }
+      if (cancelled) return;
+
+      const active = status && status.ok === true;
+      setDaemonActive(active);
+      const current = vaultRef.current;
+
+      if (!active) {
+        if (isRemoteVault(current)) {
+          current.markLocked();
+          updateVault(null);
+          setActiveConns([]);
+        }
+        return;
+      }
+
+      if (status.locked) {
+        if (isRemoteVault(current)) {
+          current.markLocked();
+          updateVault(null);
+          setActiveConns([]);
+        } else if (current) {
+          // The daemon is the single writer whenever it exists. A locally
+          // unlocked compatibility bridge must yield to it immediately.
+          socketBridgeRef.current?.stop();
+          updateSocketBridge(null);
+          current.lock();
+          updateVault(null);
+          setActiveConns([]);
+        }
+        return;
+      }
+
+      if (isRemoteVault(current)) {
+        await current.refresh();
+        if (!cancelled) setVaultTick((t) => t + 1);
+        return;
+      }
+
+      if (current) {
+        socketBridgeRef.current?.stop();
+        updateSocketBridge(null);
+        current.lock();
+        updateVault(null);
+        setActiveConns([]);
+      }
+      const remote = new RemoteVault(daemonClient);
+      await remote.refresh();
+      if (!cancelled && remote.isUnlocked()) {
+        updateVault(remote as unknown as Vault);
+        setVaultTick((t) => t + 1);
+      }
+    };
+
+    void syncDaemonState();
+    const interval = setInterval(() => { void syncDaemonState(); }, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [daemonClient, updateVault, updateSocketBridge]);
+
   const runUpdateCheck = useCallback(async (force: boolean, announce: boolean) => {
     const info = await checkForUpdate({ force });
     if (!info) {
@@ -173,7 +262,7 @@ export function App() {
 
   const installUpdate = useCallback(() => {
     if (socketBridge) socketBridge.stop();
-    if (vault) vault.lock();
+    if (vault && !isRemoteVault(vault)) vault.lock();
     localS3Ref.current?.close();
     try {
       setRawMode(false);
@@ -204,7 +293,7 @@ export function App() {
 
   const shutdownApp = useCallback(() => {
     if (socketBridge) socketBridge.stop();
-    if (vault) vault.lock();
+    if (vault && !isRemoteVault(vault)) vault.lock();
     localS3Ref.current?.close();
     try {
       setRawMode(false);
@@ -218,11 +307,11 @@ export function App() {
   const lockVault = useCallback(() => {
     if (socketBridge) {
       socketBridge.stop();
-      setSocketBridge(null);
+      updateSocketBridge(null);
     }
     if (vault) {
       vault.lock();
-      setVault(null);
+      updateVault(null);
       setActiveConns([]);
       setScreen("welcome");
       showToast("Vault locked");
@@ -325,13 +414,15 @@ export function App() {
   );
 
   const handleVaultUnlock = useCallback((v: Vault) => {
-    setVault(v);
-    const bridge = new SocketBridge(v);
-    void bridge.start().then((started) => {
-      if (started) setSocketBridge(bridge);
-    });
+    updateVault(v);
+    if (!daemonActive && !isRemoteVault(v)) {
+      const bridge = new SocketBridge(v, createLocalToolExecutor(v));
+      void bridge.start().then((started) => {
+        if (started) updateSocketBridge(bridge);
+      });
+    }
     showToast("Vault unlocked");
-  }, [showToast]);
+  }, [showToast, daemonActive, updateVault, updateSocketBridge]);
 
   const handleCloseConn = useCallback(() => {
     setActiveConns((conns) => {
@@ -346,14 +437,24 @@ export function App() {
   }, [activeIdx]);
 
   const handleConnect = useCallback((conn: ConnectionConfig) => {
-    sessionCounter.current += 1;
-    const sessionId = `session-${sessionCounter.current}`;
-    setActiveConns((prev) => {
-      setActiveIdx(prev.length);
-      return [...prev, { sessionId, conn }];
-    });
-    setScreen("service");
-  }, []);
+    const openSession = (fullConn: ConnectionConfig) => {
+      sessionCounter.current += 1;
+      const sessionId = `session-${sessionCounter.current}`;
+      setActiveConns((prev) => {
+        setActiveIdx(prev.length);
+        return [...prev, { sessionId, conn: fullConn }];
+      });
+      setScreen("service");
+    };
+
+    if (isRemoteVault(vault)) {
+      void vault.getConnectionForEdit(conn.id)
+        .then(openSession)
+        .catch((err) => showToast(`Could not load connection: ${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
+    openSession(conn);
+  }, [vault, showToast]);
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
@@ -456,7 +557,7 @@ export function App() {
   const screenFocused = !paletteOpen;
 
   return (
-    <Box key={`theme-${themeTick}`} flexDirection="column" width={termWidth} height={termHeight} overflow="hidden">
+    <Box key={`theme-${themeTick}-vault-${vaultTick}`} flexDirection="column" width={termWidth} height={termHeight} overflow="hidden">
       <StatusBar
         mode={SCREEN_TITLES[screen]}
         dockerStatus={dockerStatus}
@@ -512,6 +613,8 @@ export function App() {
               <ConnectionsScreen
                 key={vault ? "unlocked" : "locked"}
                 vault={vault}
+                daemonClient={daemonActive ? daemonClient : null}
+                vaultTick={vaultTick}
                 onVaultUnlock={handleVaultUnlock}
                 onConnect={handleConnect}
                 onBack={() => setScreen("welcome")}
@@ -521,6 +624,7 @@ export function App() {
             {screen === "dashboard" && vault && vault.isUnlocked() && (
               <DashboardScreen
                 vault={vault}
+                checkConnection={isRemoteVault(vault) ? (conn) => vault.testConnection(conn.id) : undefined}
                 onConnect={handleConnect}
                 onBack={() => setScreen("welcome")}
                 onOpenHealth={() => setScreen("health")}
@@ -530,6 +634,7 @@ export function App() {
             {screen === "health" && vault && vault.isUnlocked() && (
               <HealthScreen
                 vault={vault}
+                checkConnection={isRemoteVault(vault) ? (conn) => vault.testConnection(conn.id) : undefined}
                 onConnect={handleConnect}
                 onBack={() => setScreen("welcome")}
                 onOpenDashboard={() => setScreen("dashboard")}

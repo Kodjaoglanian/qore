@@ -132,12 +132,12 @@ export class VaultClient {
   }
 
   async updateConnection(id: string, updates: Partial<ConnectionConfig>): Promise<void> {
-    const resp = await this.request("update_connection", { id, updates });
+    const resp = await this.request("update_connection", { connectionId: id, updates });
     if ("error" in resp) throw new Error(resp.message ?? readErrorMessage(resp.error));
   }
 
   async removeConnection(id: string): Promise<boolean> {
-    const resp = await this.request("remove_connection", { id });
+    const resp = await this.request("remove_connection", { connectionId: id });
     if ("error" in resp) throw new Error(resp.message ?? readErrorMessage(resp.error));
     return resp.removed === true;
   }
@@ -149,7 +149,7 @@ export class VaultClient {
   }
 
   async removeGroup(id: string): Promise<boolean> {
-    const resp = await this.request("remove_group", { id });
+    const resp = await this.request("remove_group", { groupId: id });
     if ("error" in resp) throw new Error(resp.message ?? readErrorMessage(resp.error));
     return resp.removed === true;
   }

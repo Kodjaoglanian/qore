@@ -50,7 +50,7 @@ export class LineSocketClient {
           unix: this.opts.socketPath,
           socket: {
             open: (socket: any) => {
-              socket.write(JSON.stringify({ v: 1, id, token, op, ...extra }) + "\n");
+              socket.write(JSON.stringify({ ...extra, v: 1, id, token, op }) + "\n");
             },
             data: (socket: any, chunk: Uint8Array) => {
               buffer += decoder.decode(chunk, { stream: true });
