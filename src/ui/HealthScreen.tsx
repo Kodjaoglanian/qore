@@ -24,6 +24,7 @@ import {
 
 interface HealthScreenProps {
   vault: Vault;
+  checkConnection?: (conn: ConnectionConfig) => Promise<QuickStatus>;
   onConnect: (conn: ConnectionConfig) => void;
   onBack: () => void;
   onOpenDashboard?: () => void;
@@ -41,6 +42,7 @@ const HEALTH_COMPLETIONS = ["refresh", "check", "monitor", "interval ", "clear",
 
 export function HealthScreen({
   vault,
+  checkConnection,
   onConnect,
   onBack,
   onOpenDashboard,
@@ -95,7 +97,9 @@ export function HealthScreen({
         }
         try {
           let qs: QuickStatus;
-          if (manager.quickStatus) {
+          if (checkConnection) {
+            qs = await checkConnection(conn);
+          } else if (manager.quickStatus) {
             qs = await manager.quickStatus(conn);
           } else {
             const ok = await manager.testConnection(conn);
@@ -137,7 +141,7 @@ export function HealthScreen({
     });
 
     setEntries(newEntries);
-  }, [vault]);
+  }, [vault, checkConnection]);
 
   useEffect(() => {
     runChecks();

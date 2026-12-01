@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, renameSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, copyFileSync, renameSync, readdirSync, openSync, fsyncSync, closeSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { deriveKey, encrypt, decrypt, generateSalt, zeroKey, type EncryptedPayload } from "./crypto.js";
 import type { ConnectionConfig, ConnectionGroup, VaultData, VaultMeta } from "./types.js";
@@ -91,17 +91,22 @@ export class Vault {
       zeroKey(this.key);
       this.key = null;
     }
+    zeroSecretBuffers(this.data);
+    this.data = { connections: [], groups: [] };
   }
 
   getConnections(): ConnectionConfig[] {
+    if (!this.isUnlocked()) return [];
     return this.data.connections;
   }
 
   getConnection(id: string): ConnectionConfig | undefined {
+    if (!this.isUnlocked()) return undefined;
     return this.data.connections.find((c) => c.id === id);
   }
 
   addConnection(config: Omit<ConnectionConfig, "id">): ConnectionConfig {
+    this.assertUnlocked();
     const conn: ConnectionConfig = { ...config, id: randomUUID() };
     this.data.connections.push(conn);
     this.save();
@@ -109,6 +114,7 @@ export class Vault {
   }
 
   updateConnection(id: string, updates: Partial<ConnectionConfig>): ConnectionConfig | undefined {
+    this.assertUnlocked();
     const idx = this.data.connections.findIndex((c) => c.id === id);
     if (idx === -1) return undefined;
     this.data.connections[idx] = { ...this.data.connections[idx], ...updates, id };
@@ -117,6 +123,7 @@ export class Vault {
   }
 
   removeConnection(id: string): boolean {
+    this.assertUnlocked();
     const before = this.data.connections.length;
     this.data.connections = this.data.connections.filter((c) => c.id !== id);
     const removed = this.data.connections.length < before;
@@ -132,10 +139,12 @@ export class Vault {
   }
 
   getGroups(): ConnectionGroup[] {
+    if (!this.isUnlocked()) return [];
     return this.data.groups ?? [];
   }
 
   addGroup(name: string): ConnectionGroup {
+    this.assertUnlocked();
     if (!this.data.groups) this.data.groups = [];
     const group: ConnectionGroup = {
       id: randomUUID(),
@@ -149,6 +158,7 @@ export class Vault {
   }
 
   removeGroup(id: string): boolean {
+    this.assertUnlocked();
     if (!this.data.groups) return false;
     const before = this.data.groups.length;
     this.data.groups = this.data.groups.filter((g) => g.id !== id);
@@ -158,6 +168,7 @@ export class Vault {
   }
 
   addToGroup(groupId: string, connectionId: string): boolean {
+    this.assertUnlocked();
     if (!this.data.groups) return false;
     const g = this.data.groups.find((g) => g.id === groupId);
     if (!g) return false;
@@ -168,6 +179,7 @@ export class Vault {
   }
 
   removeFromGroup(groupId: string, connectionId: string): boolean {
+    this.assertUnlocked();
     if (!this.data.groups) return false;
     const g = this.data.groups.find((g) => g.id === groupId);
     if (!g) return false;
@@ -179,6 +191,7 @@ export class Vault {
   }
 
   getGroupConnections(groupId: string): ConnectionConfig[] {
+    this.assertUnlocked();
     if (!this.data.groups) return [];
     const g = this.data.groups.find((g) => g.id === groupId);
     if (!g) return [];
@@ -272,8 +285,7 @@ export class Vault {
     const salt = saltOverride ?? this.readMetaSalt();
     const json = JSON.stringify(this.data);
     const payload = encrypt(json, this.key);
-    writeFileSync(vf, Buffer.concat([payload.nonce, payload.tag, payload.ciphertext]), { mode: 0o600 });
-    chmodSync(vf, 0o600);
+    atomicWriteFile(vf, Buffer.concat([payload.nonce, payload.tag, payload.ciphertext]));
     const existingMeta = existsSync(mf) ? this.readMeta() : null;
     const meta: VaultMeta = {
       version: VAULT_VERSION,
@@ -281,8 +293,11 @@ export class Vault {
       nonce: payload.nonce.toString("base64"),
       createdAt: existingMeta?.createdAt ?? new Date().toISOString(),
     };
-    writeFileSync(mf, JSON.stringify(meta, null, 2), { mode: 0o600 });
-    chmodSync(mf, 0o600);
+    atomicWriteFile(mf, JSON.stringify(meta, null, 2));
+  }
+
+  private assertUnlocked(): void {
+    if (!this.key) throw new Error("Vault is locked");
   }
 
   private readMeta(): VaultMeta {
@@ -299,6 +314,48 @@ export class Vault {
     const tag = raw.subarray(12, 28);
     const ciphertext = raw.subarray(28);
     return { ciphertext: Buffer.from(ciphertext), nonce: Buffer.from(nonce), tag: Buffer.from(tag) };
+  }
+}
+
+function zeroSecretBuffers(value: unknown, seen = new Set<object>()): void {
+  if (!value || typeof value !== "object") return;
+  if (seen.has(value as object)) return;
+  seen.add(value as object);
+  if (Buffer.isBuffer(value)) {
+    value.fill(0);
+    return;
+  }
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    zeroSecretBuffers(child, seen);
+  }
+}
+
+function fsyncDirectory(filePath: string): void {
+  try {
+    const fd = openSync(dirname(filePath), "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  } catch {}
+}
+
+function atomicWriteFile(filePath: string, data: string | Buffer): void {
+  const tmp = `${filePath}.tmp`;
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmp, "w", 0o600);
+    writeFileSync(fd, data);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, filePath);
+    chmodSync(filePath, 0o600);
+    fsyncDirectory(filePath);
+  } catch (err) {
+    if (fd !== null) {
+      try { closeSync(fd); } catch {}
+    }
+    try { if (existsSync(tmp)) unlinkSync(tmp); } catch {}
+    throw err;
   }
 }
 

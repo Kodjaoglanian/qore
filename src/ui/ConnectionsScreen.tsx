@@ -8,6 +8,8 @@ import { ShortcutBar } from "./components/ShortcutBar.js";
 import { Breadcrumb } from "./components/Breadcrumb.js";
 import { ProgressBar } from "./components/ProgressBar.js";
 import { Vault } from "../core/vault/vault.js";
+import { RemoteVault, isRemoteVault } from "../core/vault/remote-vault.js";
+import type { VaultClient } from "../mcp/vault-client.js";
 import type { ConnectionConfig, ConnectionGroup, ConnectionType } from "../core/vault/types.js";
 import { CONNECTION_LABELS, CONNECTION_ICONS, DEFAULT_PORTS } from "../core/vault/types.js";
 import { getManager } from "../core/connections/manager.js";
@@ -20,6 +22,8 @@ interface ActiveSession {
 
 interface ConnectionsScreenProps {
   vault: Vault | null;
+  daemonClient?: VaultClient | null;
+  vaultTick?: number;
   onVaultUnlock: (vault: Vault) => void;
   onConnect: (conn: ConnectionConfig) => void;
   onBack: () => void;
@@ -28,7 +32,7 @@ interface ConnectionsScreenProps {
 
 type View = "list" | "add" | "edit" | "changepw" | "export" | "import" | "unlock" | "groups";
 
-export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, activeConns = [] }: ConnectionsScreenProps) {
+export function ConnectionsScreen({ vault, daemonClient = null, vaultTick = 0, onVaultUnlock, onConnect, onBack, activeConns = [] }: ConnectionsScreenProps) {
   const { width: termWidth, height: termHeight } = useTerminalSize();
   const margin = Math.max(1, Math.floor(termWidth * 0.03));
   const innerWidth = Math.max(40, termWidth - margin * 2 - 4);
@@ -88,7 +92,12 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     if (vault && vault.isUnlocked()) setConnections(vault.getConnections());
   }, [vault]);
 
-  const handleVaultSubmit = useCallback((value: string) => {
+  useEffect(() => {
+    refreshList();
+    refreshGroups();
+  }, [vaultTick, refreshList, refreshGroups]);
+
+  const handleVaultSubmit = useCallback(async (value: string) => {
     setVaultError(null);
 
     if (vaultMode === "init") {
@@ -109,6 +118,24 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
         setVaultMode("init");
         return;
       }
+      if (daemonClient) {
+        try {
+          const remote = new RemoteVault(daemonClient);
+          const result = await remote.init(value);
+          if (result.ok) {
+            onVaultUnlock(remote as unknown as Vault);
+          } else {
+            setVaultError(result.error ?? "Failed to create vault.");
+            setVaultPw("");
+            setVaultMode("init");
+          }
+        } catch {
+          setVaultError("Failed to create vault.");
+          setVaultPw("");
+          setVaultMode("init");
+        }
+        return;
+      }
       try {
         const v = Vault.init(value);
         onVaultUnlock(v);
@@ -127,6 +154,20 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     }
 
     if (vaultMode === "unlock") {
+      if (daemonClient) {
+        try {
+          const remote = new RemoteVault(daemonClient);
+          const result = await remote.unlock(value);
+          if (result.ok) {
+            onVaultUnlock(remote as unknown as Vault);
+          } else {
+            setVaultError(result.error === "Invalid master password" ? "Wrong password." : (result.error ?? "Failed to unlock vault."));
+          }
+        } catch {
+          setVaultError("Failed to unlock vault.");
+        }
+        return;
+      }
       try {
         const v = Vault.unlock(value);
         if (v) {
@@ -139,12 +180,17 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
       }
       return;
     }
-  }, [vaultMode, vaultPw, onVaultUnlock]);
+  }, [vaultMode, vaultPw, onVaultUnlock, daemonClient]);
 
   const testConnection = useCallback(async (conn: ConnectionConfig) => {
     setTesting(conn.id);
     setStatus(`Testing ${conn.name}...`);
     try {
+      if (isRemoteVault(vault)) {
+        const qs = await vault.testConnection(conn.id);
+        setStatus(qs.online ? `[ok] ${conn.name} — ${qs.info}` : `[!] ${conn.name} — ${qs.info}`);
+        return;
+      }
       const manager = getManager(conn.type);
       if (!manager) {
         setStatus(`No manager for type: ${conn.type}`);
@@ -157,9 +203,9 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     } finally {
       setTesting(null);
     }
-  }, []);
+  }, [vault]);
 
-  const handleFormInput = useCallback((value: string) => {
+  const handleFormInput = useCallback(async (value: string) => {
     if (!vault) return;
     const lower = value.toLowerCase();
     const isEdit = view === "edit";
@@ -271,6 +317,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
           vault.addConnection(finalData as Omit<ConnectionConfig, "id">);
           setStatus(`[ok] Added: ${finalData.name}`);
         }
+        if (isRemoteVault(vault)) await vault.flushWrites();
         refreshList();
         setView("list");
         setFormStep(0);
@@ -306,6 +353,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
           vault.addConnection(finalData as Omit<ConnectionConfig, "id">);
           setStatus(`[ok] Added: ${finalData.name}`);
         }
+        if (isRemoteVault(vault)) await vault.flushWrites();
         refreshList();
         setView("list");
         setFormStep(0);
@@ -317,7 +365,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     }
   }, [formStep, formData, vault, refreshList, view, editingId]);
 
-  const handlePwInput = useCallback((value: string) => {
+  const handlePwInput = useCallback(async (value: string) => {
     if (!vault) return;
     if (view === "changepw") {
       if (pwStep === 0) {
@@ -344,7 +392,10 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
           return;
         }
         try {
-          vault.changePassword(oldPw, newPw);
+          const changed = isRemoteVault(vault)
+            ? await vault.changePasswordAsync(oldPw, newPw)
+            : vault.changePassword(oldPw, newPw);
+          if (!changed) throw new Error("Invalid current master password");
           setStatus("[ok] Vault password changed successfully.");
           setView("list");
           setPwStep(0);
@@ -377,7 +428,9 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
         return;
       }
       try {
-        const bundle = vault.exportConnections(value);
+        const bundle = isRemoteVault(vault)
+          ? await vault.exportConnectionsAsync(value)
+          : vault.exportConnections(value);
         setExportedBundle(bundle);
         setStatus("[ok] Export complete. Bundle shown above. Copy it to transfer.");
       } catch (err) {
@@ -395,7 +448,9 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
       if (!bundlePw) {
         setBundlePw(value);
         try {
-          const count = vault.importConnections(bundleData, value);
+          const count = isRemoteVault(vault)
+            ? await vault.importConnectionsAsync(bundleData, value)
+            : vault.importConnections(bundleData, value);
           refreshList();
           setStatus(`[ok] Imported ${count} connection(s) successfully.`);
           setView("list");
@@ -421,22 +476,22 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     return false;
   }, [view, exportedBundle, bundleData, formStep, formData.type]);
 
-  const handleSubmit = useCallback((cmd: string) => {
+  const handleSubmit = useCallback(async (cmd: string) => {
     const trimmed = cmd.trim();
     const lower = trimmed.toLowerCase();
 
     if (view === "unlock") {
-      handleVaultSubmit(trimmed);
+      await handleVaultSubmit(trimmed);
       return;
     }
 
     if (view === "add" || view === "edit") {
-      handleFormInput(trimmed);
+      await handleFormInput(trimmed);
       return;
     }
 
     if (view === "changepw" || view === "export" || view === "import") {
-      handlePwInput(trimmed);
+      await handlePwInput(trimmed);
       return;
     }
 
@@ -462,6 +517,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
           for (const cid of groupFormData.selectedIds) {
             vault.addToGroup(g.id, cid);
           }
+          if (isRemoteVault(vault)) await vault.flushWrites();
           refreshGroups();
           setView("list");
           setGroupFormStep(0);
@@ -541,6 +597,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
       const idx = parts[1] ? parseInt(parts[1], 10) - 1 : selectedIdx;
       if (idx >= 0 && idx < connections.length && vault) {
         vault.removeConnection(connections[idx].id);
+        if (isRemoteVault(vault)) await vault.flushWrites();
         refreshList();
         setStatus(`Removed: ${connections[idx].name}`);
       }
@@ -550,7 +607,16 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     if (command === "edit") {
       const idx = parts[1] ? parseInt(parts[1], 10) - 1 : selectedIdx;
       if (idx >= 0 && idx < connections.length) {
-        const conn = connections[idx];
+        let conn = connections[idx];
+        if (isRemoteVault(vault)) {
+          try {
+            setStatus(`Loading secrets for editing: ${conn.name}...`);
+            conn = await vault.getConnectionForEdit(conn.id);
+          } catch (err) {
+            setStatus(`[!] ${(err as Error).message}`);
+            return;
+          }
+        }
         setEditingId(conn.id);
         setFormData({ ...conn });
         setFormStep(1);
@@ -586,6 +652,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
     }
 
     if (command === "refresh") {
+      if (isRemoteVault(vault)) await vault.refresh();
       refreshList();
       refreshGroups();
       setStatus("Refreshed");
@@ -620,6 +687,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
       }
       const conn = connections[selectedIdx];
       vault.addToGroup(g.id, conn.id);
+      if (isRemoteVault(vault)) await vault.flushWrites();
       refreshGroups();
       setStatus(`[ok] Added "${conn.name}" to group "${groupName}"`);
       return;
@@ -637,6 +705,7 @@ export function ConnectionsScreen({ vault, onVaultUnlock, onConnect, onBack, act
         return;
       }
       vault.removeGroup(g.id);
+      if (isRemoteVault(vault)) await vault.flushWrites();
       refreshGroups();
       setStatus(`[ok] Removed group "${groupName}"`);
       return;

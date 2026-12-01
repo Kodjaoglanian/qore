@@ -84,13 +84,13 @@ describe("Vault socket bridge authentication", () => {
 
   it("rejects requests without a token or with the wrong token", async () => {
     const sp = socketPath();
-    expect((await rawRequest(sp, { op: "ping" })).error).toBe("unauthorized");
-    expect((await rawRequest(sp, { op: "ping", token: "wrong" })).error).toBe("unauthorized");
+    expect((await rawRequest(sp, { v: 1, op: "ping" })).error).toBe("unauthorized");
+    expect((await rawRequest(sp, { v: 1, op: "ping", token: "wrong" })).error).toBe("unauthorized");
   });
 
   it("accepts requests with the current token", async () => {
     const token = readFileSync(tokenPath(), "utf8");
-    const resp = await rawRequest(socketPath(), { op: "ping", token });
+    const resp = await rawRequest(socketPath(), { v: 1, op: "ping", token });
     expect(resp.ok).toBe(true);
     expect(resp.vault).toBe("unlocked");
 

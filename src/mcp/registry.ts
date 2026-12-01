@@ -36,7 +36,7 @@ export class ToolRegistry {
     }));
   }
 
-  async call(name: string, args: Record<string, unknown>): Promise<string> {
+  validateCall(name: string, args: Record<string, unknown>): void {
     const tool = this.tools.get(name);
     if (!tool) {
       throw new Error(`Tool not found: ${name}`);
@@ -47,7 +47,11 @@ export class ToolRegistry {
         throw new Error(`Missing required parameter: ${reqField}`);
       }
     }
+  }
 
-    return tool.handler(args);
+  async call(name: string, args: Record<string, unknown>): Promise<string> {
+    const tool = this.tools.get(name);
+    this.validateCall(name, args);
+    return tool!.handler(args);
   }
 }

@@ -1,10 +1,6 @@
 import { VaultClient } from "./vault-client.js";
-import { Orchestrator } from "../core/orchestrator.js";
-import { getContainers, getDockerImages } from "../core/probe/docker.js";
-import { getHostInfo, formatBytes } from "../core/probe/system.js";
 
 const vaultClient = new VaultClient();
-const orchestrator = new Orchestrator();
 
 export interface ResourceDef {
   uri: string;
@@ -50,16 +46,7 @@ async function getResourceDefs(): Promise<ResourceDef[]> {
       description: "Latest infrastructure probe snapshot",
       mimeType: "application/json",
       read: async () => {
-        const probe = await orchestrator.runProbe();
-        return JSON.stringify({
-          timestamp: probe.timestamp,
-          ports: probe.ports.length,
-          containers: probe.containers.length,
-          images: probe.dockerImages.length,
-          daemons: probe.daemons.length,
-          processes: probe.processes.length,
-          services: probe.services.length,
-        }, null, 2);
+        return vaultClient.exec("__resource_probe_latest", {});
       },
     },
     {
@@ -68,8 +55,7 @@ async function getResourceDefs(): Promise<ResourceDef[]> {
       description: "Current Docker container list",
       mimeType: "application/json",
       read: async () => {
-        const containers = await getContainers();
-        return JSON.stringify(containers, null, 2);
+        return vaultClient.exec("__resource_docker_containers", {});
       },
     },
     {
@@ -78,8 +64,7 @@ async function getResourceDefs(): Promise<ResourceDef[]> {
       description: "Current Docker image list",
       mimeType: "application/json",
       read: async () => {
-        const images = await getDockerImages();
-        return JSON.stringify(images, null, 2);
+        return vaultClient.exec("__resource_docker_images", {});
       },
     },
     {
@@ -88,20 +73,7 @@ async function getResourceDefs(): Promise<ResourceDef[]> {
       description: "Current system information (hostname, OS, CPU, memory, disks)",
       mimeType: "application/json",
       read: async () => {
-        const host = await getHostInfo();
-        if (!host) return JSON.stringify({ error: "unavailable" });
-        return JSON.stringify({
-          hostname: host.hostname,
-          os: host.os,
-          kernel: host.kernel,
-          uptime: host.uptime,
-          cpuCores: host.cpuCores,
-          cpuModel: host.cpuModel,
-          memoryUsed: formatBytes(host.memoryUsed),
-          memoryTotal: formatBytes(host.memoryTotal),
-          loadAvg: host.loadAvg,
-          disks: host.disks,
-        }, null, 2);
+        return vaultClient.exec("__resource_system_info", {});
       },
     },
   ];

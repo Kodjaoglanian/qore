@@ -1,19 +1,14 @@
 import type { ToolDef } from "../registry.js";
-import { VaultClient, vaultErrorMessage } from "../vault-client.js";
+import { resolveToolConnection } from "./runtime.js";
 import { HttpManager } from "../../core/connections/http.js";
 import type { ConnectionConfig } from "../../core/vault/types.js";
 
-const vaultClient = new VaultClient();
-
 async function getHttpConnection(name: string): Promise<ConnectionConfig> {
-  const resp = await vaultClient.getConnection(name);
-  if ("error" in resp) {
-    throw new Error(vaultErrorMessage(resp.error, name));
+  const config = await resolveToolConnection(name);
+  if (config.type !== "http") {
+    throw new Error(`Connection "${name}" is not an HTTP connection (type: ${config.type})`);
   }
-  if (resp.config.type !== "http") {
-    throw new Error(`Connection "${name}" is not an HTTP connection (type: ${resp.config.type})`);
-  }
-  return resp.config;
+  return config;
 }
 
 function formatResponse(resp: { status: number; statusText: string; headers: Record<string, string>; body: string }): string {

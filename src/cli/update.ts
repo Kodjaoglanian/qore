@@ -511,6 +511,12 @@ function showHelp(): void {
 
   ${BOLD}Usage:${RESET}
     ${BULLET}  qore              ${DIM}Start the TUI${RESET}
+    ${BULLET}  qore daemon       ${DIM}Run the vault/MCP daemon in the foreground${RESET}
+    ${BULLET}  qore daemon install [--print]  ${DIM}Install or print the systemd user unit${RESET}
+    ${BULLET}  qore daemon uninstall  ${DIM}Remove the systemd user unit${RESET}
+    ${BULLET}  qore unlock       ${DIM}Unlock the daemon vault for this session${RESET}
+    ${BULLET}  qore lock         ${DIM}Lock the daemon vault${RESET}
+    ${BULLET}  qore status       ${DIM}Show daemon and vault status${RESET}
     ${BULLET}  qore mcp          ${DIM}Start the MCP server (stdio transport)${RESET}
     ${BULLET}  qore update       ${DIM}Check and download the latest version${RESET}
     ${BULLET}  qore version      ${DIM}Show current version${RESET}
@@ -534,11 +540,11 @@ export function handleCliArgs(args: string[]): Promise<void> | null {
     qore mcp --help       Show this help message
 
   The MCP server exposes qore's infrastructure tools to AI models.
-  Requires the qore TUI to be running with vault unlocked for
-  connection-dependent tools (SSH, DB, HTTP).
+  Requires qore daemon (or an unlocked standalone TUI bridge);
+  all tool execution is brokered and fails while the vault is locked.
 
   Environment:
-    QORE_SOCKET_PATH      Override socket path (default: ~/.qore/qore.sock)
+    QORE_SOCKET_PATH      Override daemon socket path (default: $XDG_RUNTIME_DIR/qore/qore.sock)
     QORE_LOG_LEVEL        Log level: debug|info|warn|error (default: info)
 
   See: docs/mcp.md for configuration examples.
@@ -546,6 +552,14 @@ export function handleCliArgs(args: string[]): Promise<void> | null {
         return Promise.resolve();
       }
       return import("../mcp/index.js").then(m => m.runMcpServer());
+    case "daemon":
+      return import("./daemon.js").then(m => m.handleDaemonCli(args.slice(1)));
+    case "unlock":
+      return import("./daemon.js").then(m => m.handleUnlockCli());
+    case "lock":
+      return import("./daemon.js").then(m => m.handleLockCli());
+    case "status":
+      return import("./daemon.js").then(m => m.handleStatusCli());
     case "update":
       return doUpdate();
     case "version":

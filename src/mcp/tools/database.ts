@@ -1,20 +1,15 @@
 import type { ToolDef } from "../registry.js";
-import { VaultClient, vaultErrorMessage } from "../vault-client.js";
+import { resolveToolConnection } from "./runtime.js";
 import { getManager, type DatabaseManager, type QueryResult } from "../../core/connections/manager.js";
 import type { ConnectionConfig } from "../../core/vault/types.js";
 
-const vaultClient = new VaultClient();
-
 async function getDbConnection(name: string): Promise<{ config: ConnectionConfig; mgr: DatabaseManager }> {
-  const resp = await vaultClient.getConnection(name);
-  if ("error" in resp) {
-    throw new Error(vaultErrorMessage(resp.error, name));
-  }
-  const mgr = getManager(resp.config.type);
+  const config = await resolveToolConnection(name);
+  const mgr = getManager(config.type);
   if (!mgr || !("listDatabases" in mgr)) {
-    throw new Error(`Connection "${name}" is not a database connection (type: ${resp.config.type})`);
+    throw new Error(`Connection "${name}" is not a database connection (type: ${config.type})`);
   }
-  return { config: resp.config, mgr: mgr as DatabaseManager };
+  return { config, mgr: mgr as DatabaseManager };
 }
 
 function formatQueryResult(result: QueryResult): string {

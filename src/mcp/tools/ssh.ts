@@ -1,9 +1,7 @@
 import type { ToolDef } from "../registry.js";
-import { VaultClient, vaultErrorMessage } from "../vault-client.js";
+import { resolveToolConnection, listToolConnections } from "./runtime.js";
 import { SshManager } from "../../core/connections/ssh.js";
 import type { ConnectionConfig } from "../../core/vault/types.js";
-
-const vaultClient = new VaultClient();
 
 function timingLine(mgr: SshManager, vaultMs: number): string {
   const t = mgr.lastTiming;
@@ -12,11 +10,7 @@ function timingLine(mgr: SshManager, vaultMs: number): string {
 }
 
 async function getConnection(name: string): Promise<ConnectionConfig> {
-  const resp = await vaultClient.getConnection(name);
-  if ("error" in resp) {
-    throw new Error(vaultErrorMessage(resp.error, name));
-  }
-  return resp.config;
+  return resolveToolConnection(name);
 }
 
 export const sshTools: ToolDef[] = [
@@ -28,11 +22,8 @@ export const sshTools: ToolDef[] = [
       properties: {},
     },
     handler: async () => {
-      const resp = await vaultClient.listConnections();
-      if ("error" in resp) {
-        return vaultErrorMessage(resp.error);
-      }
-      const sshConns = resp.connections.filter(c => c.type === "ssh");
+      const connections = await listToolConnections();
+      const sshConns = connections.filter(c => c.type === "ssh");
       if (sshConns.length === 0) return "No SSH connections saved.";
       const lines = sshConns.map(c => `  ${c.name} → ${c.host}:${c.port}`);
       return `SSH Connections (${sshConns.length}):\n${lines.join("\n")}`;
