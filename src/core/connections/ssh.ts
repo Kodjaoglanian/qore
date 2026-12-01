@@ -372,7 +372,7 @@ export class SshManager implements ConnectionManager {
 
           let stdout = "";
           let stderr = "";
-          const redactor = createSecretRedactor(config.password);
+          const redactor = createSecretRedactor(hasSudo ? config.password : undefined);
 
           stream.on("data", (data: Buffer) => {
             const raw = data.toString();
@@ -491,7 +491,7 @@ export class SshManager implements ConnectionManager {
           return;
         }
 
-        const handle = this.wrapPtyStream(client, stream, onData, config.password);
+        const handle = this.wrapPtyStream(client, stream, onData, hasSudo ? config.password : undefined);
 
         if (hasSudo && config.password) {
           stream.write(config.password + "\n");

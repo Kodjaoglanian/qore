@@ -1,4 +1,4 @@
-import { existsSync, openSync, writeFileSync, closeSync, chmodSync, renameSync, readFileSync, unlinkSync, mkdirSync } from "node:fs";
+import { existsSync, openSync, writeFileSync, closeSync, chmodSync, renameSync, readFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { createHash, randomBytes } from "node:crypto";
@@ -21,7 +21,7 @@ export function sshKnownHostsPath(): string {
 }
 
 export function sshHostFingerprint(key: Buffer): string {
-  return `SHA256:${createHash("sha256").update(key).digest("base64")}`;
+  return `SHA256:${createHash("sha256").update(key).digest("base64").replace(/=+$/, "")}`;
 }
 
 export function sshHostKeyId(host: string, port: number): string {
@@ -143,9 +143,4 @@ export function removeSshHostKey(host: string, port: number, opts: { path?: stri
   delete data.hosts[id];
   writeKnownHosts(data, path);
   return true;
-}
-
-/** Test hook used to remove malformed temporary files without touching real user state. */
-export function removeKnownHostsFile(path: string): void {
-  try { unlinkSync(path); } catch {}
 }
